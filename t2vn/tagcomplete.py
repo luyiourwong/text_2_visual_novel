@@ -52,7 +52,7 @@ def _load_zh(path: str) -> dict[str, Any] | None:
     mt = os.path.getmtime(path)
     if _ZH["path"] == path and _ZH["mtime"] == mt:
         return _ZH
-    pairs: list[tuple[str, str]] = []
+    pairs: list[tuple[str, str, str]] = []
     en2zh: dict[str, str] = {}
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -67,8 +67,8 @@ def _load_zh(path: str) -> dict[str, Any] | None:
                     continue
                 if tag and tag not in en2zh:
                     en2zh[tag] = zh
-                if cat in ("0",) and len(zh) >= 2:
-                    pairs.append((zh, tag))
+                if cat in ("0", "1") and len(zh) >= 2:
+                    pairs.append((zh, tag, cat))
     pairs.sort(key=lambda x: -len(x[0]))
     _ZH.update(path=path, mtime=mt, pairs=pairs, en2zh=en2zh)
     return _ZH
@@ -128,19 +128,19 @@ def suggest_tags(q: str, tag_path: str, zh_path: str = "", limit: int = 15, mode
 
     if _CJK_RE.search(q_clean) and zdb:
         prefix_zh, sub_zh = [], []
-        for zh, tag in zdb["pairs"]:
+        for zh, tag, zcat in zdb["pairs"]:
             if tag in seen:
                 continue
             if zh.startswith(q_clean):
-                prefix_zh.append((zh, tag))
+                prefix_zh.append((zh, tag, zcat))
             elif q_clean in zh:
-                sub_zh.append((zh, tag))
+                sub_zh.append((zh, tag, zcat))
         scored = []
-        for zh, tag in (prefix_zh + sub_zh):
+        for zh, tag, zcat in (prefix_zh + sub_zh):
             if tag in seen:
                 continue
             seen.add(tag)
-            cat, cnt = db["tags"].get(tag, ("0", 0)) if db else ("0", 0)
+            cat, cnt = db["tags"].get(tag, (zcat or "0", 0)) if db else (zcat or "0", 0)
             if artist_only and cat != "1":
                 continue
             exact = 1 if zh == q_clean else (0 if zh.startswith(q_clean) else -1)

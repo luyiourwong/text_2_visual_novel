@@ -166,3 +166,6 @@ code { font: 12px var(--mono); background: var(--side); padding: 0 4px; border-r
 .tc-zh { font-size: 11.5px; color: var(--ink-2, #666); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tc-grow { flex: 1; }
 .tc-cnt { font-size: 11px; color: var(--ink-2, #888); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* 避免 .chip / .row / .stack 的 display:flex 蓋掉 HTML [hidden] */
+[hidden] { display: none !important; }

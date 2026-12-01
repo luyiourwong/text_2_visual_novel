@@ -24,6 +24,19 @@
       "max_output": 10000,
       "temperature": 0.8,
       "json_mode": true
+    },
+    {
+      "id": "gemini",
+      "type": "gemini",
+      "name": "Google Gemini API",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "model": "gemini-2.5-flash",
+      "key_env": "GEMINI_API_KEY",
+      "context_tokens": 1000000,
+      "max_output": 65536,
+      "temperature": 0.9,
+      "json_mode": true,
+      "safety_relax": true
     }
   ],
   "default_provider": "deepseek",
@@ -32,7 +45,8 @@
     "adapt": "",
     "script": "",
     "storyboard": "",
-    "bible": ""
+    "bible": "",
+    "qa": ""
   },
   "comfy": {
     "_說明": "出圖 profile（N4）：每一組是一種模型家族（kind: moss 或 anima）。同一臺 ComfyUI 只能掛一組模型，換 profile 就要在 ComfyUI 換模型。project.yaml 的 comfy_profile 指定這一部作品用哪一組，沒寫就用 default_profile。沒有 profiles 的舊設定照舊可用：頂層的 workflow／models／presets 等於一組 moss。",
@@ -103,5 +117,18 @@
     "vertical": true,
     "dialogue_pt": 9,
     "narration_pt": 8.5
+  },
+  "models": {
+    "_說明": "模型資料夾（F7）：設定頁「模型」分頁下載的模型放在 dir（相對路徑以工具資料夾為準，留空＝models）。可以指到和 Novel Studio、t2vn 共用的資料夾（例如 E:\\novel-studio\\models），免得各下載一份。extra_dirs 是只掃描、不下載的其他資料夾。",
+    "dir": "",
+    "extra_dirs": []
+  },
+  "qa": {
+    "_說明": "自動校對（V6，選用）。臉框偵測要 pip install onnxruntime numpy，模型在設定頁「模型」分頁下載（deepghs/anime_face_detection，MIT；命令列 python tools/qa_faces.py --download 也可以）。face_model 留空＝模型資料夾裡 face_variant 的位置；填了就用它（相對路徑以工具資料夾為準）。偵測結果寫在 build/qa/chNNN.json，嵌字會優先避開偵測到的臉。看圖校對（V6b）用 stage_providers.qa 指定的看圖模型（llama.cpp 跑 Qwen3-VL、Gemini…）；沒指定時只做彩色檢查。",
+    "face_model": "",
+    "face_variant": "face_detect_v1.4_s",
+    "face_threshold": 0.307,
+    "color_threshold": 0.01,
+    "vision_max_side": 768
   }
 }

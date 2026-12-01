@@ -371,13 +371,17 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
     // 出圖 profile 的正本在「設定 → ComfyUI（出圖）」；這一頁只挑「這本書用哪一組」＋畫風。
     const settings = await FE.api("/api/settings", { signal: ctx.signal }).catch(() => ({}));
     const profiles = Object.keys(((settings.comfyui || {}).profiles) || {});
-    const field = (key, label, hint, big) => {
+    const field = (key, label, hint, big, tcOpts) => {
       const el = big ? h("textarea", { rows: 2 }, s[key] || "") : h("input", { value: s[key] ?? "", style: "width:100%" });
-      if (big && window.attachTagComplete) window.attachTagComplete(el);
+      if (tcOpts && window.attachTagComplete) window.attachTagComplete(el, tcOpts === true ? {} : tcOpts);
       return { key, el, row: h("div", { style: "margin-bottom:10px" }, h("div", {}, h("strong", {}, label), h("span", { class: "muted small" }, "　" + hint)), el) };
     };
+    const profMap = ((settings.comfyui || {}).profiles) || {};
     const profileSelect = h("select", { id: "art_comfy_profile", style: "width:100%" },
-      [["", "（不指定：跟隨設定頁的預設 profile）"]].concat(profiles.map((name) => [name, name]))
+      [["", "（不指定：跟隨設定頁的預設 profile）"]].concat(profiles.map((name) => {
+        const k = ((profMap[name] || {}).kind || "anima").toLowerCase();
+        return [name, `${name}（${k === "moss" ? "MOSS-Image" : "Anima"}）`];
+      }))
         .map(([value, label]) => h("option", { value, selected: String(s.profile || "") === value }, label)));
     // 「目前實際生效」：後端用同一支 describe_profile() 算，畫面上看得出選了有沒有作用。
     const info = s.resolved || null;
@@ -401,10 +405,10 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
       profiles.length ? "" : h("div", { class: "muted small", style: "margin-top:4px" },
         "設定頁還沒有任何 profile：先到「設定 → ComfyUI（出圖）」新增（或沿用內建預設）。"));
     const fields = [
-      field("quality", "品質標籤", "預設 masterpiece, best quality, score_7"),
-      field("artist", "畫師／畫風標籤", "留空＝所選 profile 的預設風格；想指定畫風可填畫師標籤，例如 @name"),
-      field("extra", "全部圖共用的標籤", "例如 watercolor, soft colors"),
-      field("negative", "負面提示詞", "預設已含 worst quality, watermark 等"),
+      field("quality", "品質標籤", "預設 masterpiece, best quality, score_7", false, true),
+      field("artist", "畫師／畫風標籤", "留空＝所選 profile 的預設風格；輸入英文或中文畫師名會自動補 @", false, { mode: "artist" }),
+      field("extra", "全部圖共用的標籤", "例如 watercolor, soft colors", false, true),
+      field("negative", "負面提示詞", "預設已含 worst quality, watermark 等", false, true),
       field("candidates", "每項出幾張候選圖", "1–16，預設 4"),
     ];
     return h("div", { class: "card" },

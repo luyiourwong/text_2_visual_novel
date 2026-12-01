@@ -230,13 +230,15 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
   const body = h("div");
   const tabs = h("div", { class: "tabs" });
   let tab = (ctx.query && ctx.query.tab) || rest[0] || FE.store.get(TAB_KEY, "project") || "project";
-  if (!["project", "chapter", "storyboard", "letters", "render", "pages"].includes(tab)) tab = "project";
+  if (!["project", "layouts", "chapter", "storyboard", "letters", "render", "pages"].includes(tab)) tab = "project";
   FE.store.set(TAB_KEY, tab);
   const PROJECT_KEY = `${TAB_KEY}_project_${bookId}`;   // 每本書分開記：A 書的專案 id 不該帶到 B 書
   let projectId = rest[1] || FE.store.get(PROJECT_KEY, "") || "";
   let chapter = Number(FE.store.get(`${TAB_KEY}_chapter`, 1)) || 1;
   let lastWarn = { chapter: 0, warnings: [] };   // 組版的 warnings 要撐過 show() 重畫
   let renderCandidates = "";   // 「候選張數」輸入框留空＝專案設定；值要撐過 show() 重畫
+  let renderProfile = FE.store.get(`${TAB_KEY}_render_profile_${bookId}`, "") || "";   // 出圖 profile：空＝專案設定（照 t2c 的出圖分頁）
+  let renderPreset = "";       // 出圖預設：空＝這一組 profile 的預設；換 profile 時清掉
   let renderPage = null;       // 出圖頁目前看的頁碼（null＝自動挑第一頁未選滿、"all"＝整章）
   let renderFilter = "all";    // 出圖頁篩選：all | unpicked | empty
   let renderPageMore = 1;      // 全頁各多出幾張圖
@@ -258,7 +260,7 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
   }
 
   function drawTabs() {
-    const items = [["project", "專案"], ["chapter", "章節"], ["storyboard", "分鏡"], ["render", "出圖"], ["letters", "嵌字"], ["pages", "頁面與輸出"]];
+    const items = [["project", "專案"], ["layouts", "分鏡版型"], ["chapter", "章節"], ["storyboard", "分鏡"], ["render", "出圖"], ["letters", "嵌字"], ["pages", "頁面與輸出"]];
     tabs.replaceChildren(...items.map(([key, label]) =>
       h("div", { class: tabClass(key === tab), onclick: () => {
         tab = key;
@@ -272,6 +274,7 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
     body.replaceChildren(h("div", { class: "muted" }, "載入中…"));
     try {
       const pane = tab === "project" ? projectPane()
+        : tab === "layouts" ? layoutsPane()
         : tab === "chapter" ? chapterPane()
           : tab === "storyboard" ? storyboardPane()
             : tab === "render" ? renderPane()
@@ -416,10 +419,18 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
       sfx_mode: (settings.project && settings.project.sfx_mode) || "overlay",
       lora_mode: settings.lora_mode || "append",
       loras: (settings.loras || []).map((x) => ({ name: x.name || "", strength: x.strength ?? 1.0, on: x.on !== false })),
+      finish: Object.assign({
+        mode: "off", preset: "", tone_style: "dots", tone_cell: 4.5, tone_angle: 45,
+        black_cut: 0.18, white_cut: 0.86, ink_color: "#141414", paper_color: "#FFFFFF",
+        colors: ["#141414", "#555555", "#B8B8B8", "#FFFFFF"], dither: 0.05, blend: 1.0,
+      }, settings.finish || {}),
     };
+    const finishPalettes = settings.finish_palettes || {};
     const stylePresets = settings.style_presets || {};
     const comfyProfiles = settings.comfy_profiles || [];
-    const defaultProfLabel = settings.comfy_default_profile ? `跟隨設定頁預設（${settings.comfy_default_profile}）` : "跟隨設定頁預設";
+    const comfyKinds = settings.comfy_profile_kinds || {};
+    const profLabel = (p) => `${p}（${(comfyKinds[p] || "anima") === "moss" ? "MOSS-Image" : "Anima"}）`;
+    const defaultProfLabel = settings.comfy_default_profile ? `跟隨設定頁預設（${profLabel(settings.comfy_default_profile)}）` : "跟隨設定頁預設";
     const presetHint = h("div", { class: "small muted", style: "margin-top:4px" });
     const updatePresetHint = () => {
       const infoP = stylePresets[projState.style_preset];
@@ -486,13 +497,137 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
     };
     drawProjLoras();
 
+    // 組版後處理：限定色碼與程序化漫畫網點（色表預設讀自 config/comic_palettes.json）
+    const finishHost = h("div");
+    const swatchDots = (colors) => h("span", { style: "display:inline-flex;gap:2px;vertical-align:middle;margin-right:4px" },
+      (colors || []).slice(0, 6).map((c) => h("span", {
+        style: `display:inline-block;width:10px;height:10px;border-radius:50%;background:${c};border:1px solid rgba(128,128,128,.45)`,
+      })));
+    const drawFinish = () => {
+      const f = projState.finish;
+      const paletteKeys = Object.keys(finishPalettes);
+      const presetBar = paletteKeys.length
+        ? h("div", { style: "margin:8px 0" },
+            h("div", { class: "small muted", style: "margin-bottom:4px" }, "快速套用主流漫畫／藝術色表預設（存於 config/comic_palettes.json，隨時可編輯增減）："),
+            h("div", { class: "row wrap", style: "gap:6px" },
+              ...paletteKeys.map((k) => {
+                const p = finishPalettes[k];
+                const active = f.preset === k && f.mode === p.mode;
+                return h("button", {
+                  class: active ? "sm primary" : "sm ghost",
+                  title: p.description || p.name,
+                  onclick: () => {
+                    Object.assign(f, {
+                      mode: p.mode,
+                      preset: k,
+                      tone_style: p.tone_style || f.tone_style,
+                      tone_cell: p.tone_cell ?? f.tone_cell,
+                      tone_angle: p.tone_angle ?? f.tone_angle,
+                      black_cut: p.black_cut ?? f.black_cut,
+                      white_cut: p.white_cut ?? f.white_cut,
+                      ink_color: p.ink_color || f.ink_color,
+                      paper_color: p.paper_color || f.paper_color,
+                      colors: Array.isArray(p.colors) ? [...p.colors] : f.colors,
+                      dither: p.dither ?? f.dither,
+                      blend: p.blend ?? 1.0,
+                    });
+                    drawFinish();
+                  },
+                }, swatchDots(p.colors), p.name || k);
+              })))
+        : "";
+
+      const numField = (label, key, min, max, step, width) => h("label", { class: "small row", style: "gap:4px;align-items:center" },
+        label,
+        h("input", {
+          type: "number", min: String(min), max: String(max), step: String(step),
+          value: String(f[key]), style: `width:${width || 72}px`,
+          oninput: (e) => {
+            const n = Number(e.target.value);
+            if (e.target.value.trim() !== "" && Number.isFinite(n)) f[key] = n;
+          },
+        }));
+
+      const colorField = (label, key) => {
+        const hexInp = h("input", {
+          value: f[key] || "#141414", style: "width:84px",
+          oninput: (e) => {
+            const v = e.target.value.trim();
+            f[key] = v;
+            if (/^#[0-9a-fA-F]{6}$/.test(v)) picker.value = v;
+          },
+        });
+        const picker = h("input", {
+          type: "color", value: /^#[0-9a-fA-F]{6}$/.test(f[key] || "") ? f[key] : "#141414",
+          style: "width:28px;height:24px;padding:0;border:none;background:none;cursor:pointer",
+          oninput: (e) => { f[key] = e.target.value.toUpperCase(); hexInp.value = f[key]; },
+        });
+        return h("label", { class: "small row", style: "gap:4px;align-items:center" }, label, picker, hexInp);
+      };
+
+      let detailControls = "";
+      if (f.mode === "screentone") {
+        detailControls = h("div", { class: "stack", style: "gap:8px;margin-top:8px" },
+          h("div", { class: "row wrap", style: "gap:10px;align-items:center" },
+            h("label", { class: "small" }, "網點樣式 ",
+              h("select", { onchange: (e) => { f.tone_style = e.target.value; } },
+                [["dots", "45° 圓點網點紙（日漫）"], ["hatch", "斜線排線陰影（鋼筆）"], ["crosshatch", "交叉排線陰影（劇畫）"], ["bayer", "Bayer 4×4 抖動"], ["flat", "純連續灰階"]]
+                  .map(([v, label]) => h("option", { value: v, selected: f.tone_style === v }, label)))),
+            numField("網點間距(px)", "tone_cell", 2, 16, 0.5, 68),
+            numField("角度(°)", "tone_angle", 0, 90, 5, 64)),
+          h("div", { class: "row wrap", style: "gap:10px;align-items:center" },
+            numField("實黑門檻", "black_cut", 0, 0.6, 0.02, 68),
+            numField("純白門檻", "white_cut", 0.4, 1.0, 0.02, 68),
+            colorField("墨色", "ink_color"),
+            colorField("紙色", "paper_color"),
+            numField("混合強度", "blend", 0, 1, 0.05, 68)));
+      } else if (f.mode === "palette") {
+        const colorsText = Array.isArray(f.colors) ? f.colors.join(", ") : String(f.colors || "");
+        const preview = h("div", { class: "row wrap", style: "gap:4px;margin-top:4px" });
+        const paintPreview = (raw) => {
+          const list = String(raw || "").split(/[\s,，;；\n]+/).map((s) => s.trim()).filter((s) => /^#?[0-9a-fA-F]{6}$/.test(s))
+            .map((s) => (s.startsWith("#") ? s : "#" + s).toUpperCase());
+          preview.replaceChildren(...list.map((c) => h("span", {
+            title: c,
+            style: `display:inline-block;width:24px;height:18px;border-radius:4px;background:${c};border:1px solid rgba(128,128,128,.45)`,
+          })));
+        };
+        paintPreview(colorsText);
+        detailControls = h("div", { class: "stack", style: "gap:8px;margin-top:8px" },
+          h("div", {},
+            h("div", { class: "small muted" }, "限定色碼清單（Hex，逗號或空白分隔，至少 2 色）"),
+            h("input", {
+              value: colorsText, style: "width:100%",
+              placeholder: "#141414, #555555, #B8B8B8, #FFFFFF",
+              oninput: (e) => {
+                f.colors = e.target.value;
+                paintPreview(e.target.value);
+              },
+            }),
+            preview),
+          h("div", { class: "row wrap", style: "gap:12px;align-items:center" },
+            numField("網點抖動強度", "dither", 0, 0.2, 0.01, 72),
+            numField("混合強度", "blend", 0, 1, 0.05, 72)));
+      }
+
+      finishHost.replaceChildren(
+        h("div", { class: "row wrap", style: "gap:10px;align-items:center" },
+          h("label", { class: "small" }, "後處理模式 ",
+            h("select", { onchange: (e) => { f.mode = e.target.value; drawFinish(); } },
+              [["off", "關閉（保留原圖色彩）"], ["screentone", "黑白／雙色程序化網點（Screentone）"], ["palette", "嚴格限定色碼表（Palette）"]]
+                .map(([v, label]) => h("option", { value: v, selected: f.mode === v }, label))))),
+        presetBar,
+        detailControls);
+    };
+    drawFinish();
+
     const stylePane = h("div", {},
       h("div", { class: "card" },
         h("h3", { style: "margin-top:0" }, "本專案畫風與出圖 Profile（寫入 project.yaml）"),
         h("div", { class: "row wrap", style: "gap:12px;align-items:center;margin-bottom:8px" },
           h("label", { class: "small" }, "出圖 Profile ",
             h("select", { onchange: (e) => { projState.comfy_profile = e.target.value; } },
-              [["", defaultProfLabel]].concat(comfyProfiles.map((p) => [p, p]))
+              [["", defaultProfLabel]].concat(comfyProfiles.map((p) => [p, profLabel(p)]))
                 .map(([v, label]) => h("option", { value: v, selected: projState.comfy_profile === v }, label)))),
           h("label", { class: "small" }, "畫風預設集 ",
             h("select", { onchange: (e) => { projState.style_preset = e.target.value; updatePresetHint(); } },
@@ -531,7 +666,11 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
             h("select", { onchange: (e) => { projState.lora_mode = e.target.value; } },
               [["append", "疊加在全域 Profile LoRA 後面（預設）"], ["replace", "取代全域 Profile LoRA（只用本專案這份）"]]
                 .map(([v, label]) => h("option", { value: v, selected: projState.lora_mode === v }, label))))),
-        loraListHost,
+        loraListHost),
+      h("div", { class: "card" },
+        h("h3", { style: "margin-top:0" }, "組版色表與網點後處理（寫入 settings.json，不破壞原圖）"),
+        h("div", { class: "small muted", style: "margin-bottom:8px" }, "在組版把單格縮放到最終尺寸後、疊對話框之前套用——網點 1:1 銳利不起摩爾紋，且調參數只需按「組版」，不用重跑 ComfyUI。"),
+        finishHost,
         h("div", { class: "row wrap", style: "margin-top:12px;gap:10px;align-items:center" },
           h("button", { class: "primary", onclick: async () => {
             try {
@@ -548,13 +687,14 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
                   },
                   loras: projState.loras,
                   lora_mode: projState.lora_mode,
+                  finish: projState.finish,
                 },
               });
-              toast("本專案畫風與 LoRA 已存", "ok");
+              toast("本專案畫風、LoRA 與組版色表已存", "ok");
               await show();
             } catch (error) { failIt(error); }
-          } }, "儲存畫風與 LoRA"),
-          h("span", { class: "small muted" }, "變更畫風或 LoRA 後，已出過圖的章節需重新出圖才會套用。"))));
+          } }, "儲存畫風、LoRA 與色表"),
+          h("span", { class: "small muted" }, "改畫風／LoRA 需重出圖；改色表／網點只要到「頁面與輸出」按「組版」即 1 秒生效。"))));
 
     // 子分頁 3：嵌字與字型
     const lettering = settings.lettering || {};
@@ -605,6 +745,81 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
     return (inner && inner.storyboard) || inner || {};
   }
 
+  let chapterArtifactTab = FE.store.get("comic_chapter_artifact_tab", "plan");
+
+  function renderIssuesBox(issues) {
+    if (!issues || !issues.length) return "";
+    const errs = issues.filter((i) => i.level === "error").length;
+    const warns = issues.length - errs;
+    const title = errs ? `檢查：${errs} 則錯誤${warns ? `、${warns} 則提醒` : ""}` : `檢查：${warns} 則提醒`;
+    return h("details", { style: "margin:8px 0" },
+      h("summary", { class: "small", style: "cursor:pointer" }, title),
+      h("ul", { class: "small", style: "margin:6px 0 0 18px;padding:0" },
+        issues.map((item) => h("li", {}, `${item.level === "error" ? "[錯誤] " : "[提醒] "}${item.where ? `${item.where}：` : ""}${item.message || ""}`))));
+  }
+
+  function renderScenesView(annotate) {
+    if (!annotate || !annotate.exists || !annotate.scenes) {
+      return h("div", { class: "muted small" }, "尚未產生切對話（scenes）。可先按「單跑」或「跑四個文字階段」。");
+    }
+    const scenes = (annotate.scenes && annotate.scenes.scenes) || [];
+    const cards = scenes.map((sc, idx) => {
+      const lines = sc.lines || [];
+      const cast = (sc.cast || []).map((c) => c.id || c.name || "").filter(Boolean).join("、");
+      return h("div", { class: "card", style: "margin:8px 0 0;padding:10px 12px" },
+        h("div", { class: "row wrap", style: "gap:8px;align-items:baseline" },
+          h("strong", {}, `第 ${idx + 1} 場${sc.title ? `　${sc.title}` : ""}`),
+          sc.location ? h("span", { class: "chip" }, sc.location) : "",
+          cast ? h("span", { class: "small muted" }, `角色：${cast}`) : "",
+          h("span", { class: "small muted" }, `共 ${lines.length} 句`)),
+        sc.setting_en ? h("div", { class: "small muted", style: "margin-top:4px" }, sc.setting_en) : "",
+        lines.length ? h("ul", { class: "small", style: "margin:6px 0 0 18px;padding:0" },
+          lines.map((ln) => {
+            if (ln.type === "narration") return h("li", {}, `【旁白】${ln.text || ""}`);
+            if (ln.type === "dialogue") {
+              const kind = ln.kind && ln.kind !== "normal" ? `（${ln.kind}）` : "";
+              return h("li", {}, `【${ln.speaker || "?"}${kind}】${ln.text || ""}`);
+            }
+            return h("li", { class: "muted" }, `[演出 ${ln.shot || ""}${ln.angle ? "/" + ln.angle : ""}] ${ln.note || ""}`);
+          })) : "");
+    });
+    return h("div", {},
+      h("div", { class: "small muted" }, `${annotate.path}（共 ${scenes.length} 場）`),
+      cards,
+      h("details", { style: "margin-top:10px" },
+        h("summary", { class: "small muted", style: "cursor:pointer" }, "查看原始 JSON"),
+        h("pre", { class: "small", style: "white-space:pre-wrap;max-height:360px;overflow:auto;margin-top:6px" },
+          JSON.stringify(annotate.scenes, null, 2))));
+  }
+
+  function renderPlanView(planRes) {
+    if (!planRes || !planRes.exists || !planRes.plan) {
+      return h("div", { class: "muted small" }, "尚未產生改編規劃（plan）。可先按「單跑」或「從這往下重跑」。");
+    }
+    const plan = planRes.plan;
+    const pages = plan.pages || [];
+    return h("div", {},
+      h("div", { class: "small muted" }, `${planRes.path}（共 ${pages.length} 頁）`),
+      plan.title ? h("div", { style: "margin-top:6px;font-weight:600" }, plan.title) : "",
+      plan.summary ? h("div", { class: "small", style: "margin-top:4px" }, plan.summary) : "",
+      renderIssuesBox(planRes.issues),
+      pages.map((pg) => h("div", { class: "card", style: "margin:8px 0 0;padding:10px 12px" },
+        h("div", { class: "row wrap", style: "gap:8px;align-items:baseline" },
+          h("strong", {}, `第 ${pg.page} 頁`),
+          pg.template ? h("span", { class: "chip chip-info" }, `模板 ${pg.template}`) : "",
+          pg.purpose ? h("span", { class: "small" }, pg.purpose) : ""),
+        pg.hook ? h("div", { class: "small muted", style: "margin-top:4px" }, `翻頁點：${pg.hook}`) : "",
+        (pg.panels || []).length ? h("ol", { class: "small", style: "margin:6px 0 0 20px;padding:0" },
+          pg.panels.map((p) => {
+            const chars = (p.characters || []).length ? `〔${p.characters.join("、")}〕` : "";
+            return h("li", {}, `${chars}${p.beat || ""}`);
+          })) : "")),
+      h("details", { style: "margin-top:10px" },
+        h("summary", { class: "small muted", style: "cursor:pointer" }, "查看原始 JSON"),
+        h("pre", { class: "small", style: "white-space:pre-wrap;max-height:360px;overflow:auto;margin-top:6px" },
+          JSON.stringify(plan, null, 2))));
+  }
+
   async function chapterPane() {
     if (!projectId) return h("div", { class: "card muted" }, "先在「專案」分頁選一個專案。");
     const wrap = h("div");
@@ -615,8 +830,43 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
         FE.store.set(`${TAB_KEY}_chapter`, chapter);
         show();
       } }));
+
+    const art = await api(`${base}/${projectId}/chapter/${chapter}/artifacts`, { signal: ctx.signal });
+    const stageReady = {
+      annotate: Boolean(art.annotate && art.annotate.exists),
+      plan: Boolean(art.plan && art.plan.exists),
+      script: Boolean(art.script && art.script.exists),
+      storyboard: Boolean(art.storyboard && art.storyboard.exists),
+    };
+    const stageSummary = {
+      annotate: stageReady.annotate ? `${((art.annotate.scenes && art.annotate.scenes.scenes) || []).length} 場` : "尚未產生",
+      plan: stageReady.plan ? `${((art.plan.plan && art.plan.plan.pages) || []).length} 頁` : "尚未產生",
+      script: stageReady.script ? `${(art.script.pages || []).length} 頁` : "尚未產生",
+      storyboard: stageReady.storyboard ? `${art.storyboard.pages || 0} 頁・${art.storyboard.panels || 0} 格` : "尚未產生",
+    };
+
+    const stageRows = h("div", { class: "row wrap", style: "gap:8px;margin-top:10px" }, STAGES.map((stage, idx) => {
+      const done = stageReady[stage];
+      const tail = STAGES.slice(idx);
+      return h("div", { class: "card", style: "margin:0;padding:8px 10px;flex:1 1 200px" },
+        h("div", { class: "row", style: "justify-content:space-between;align-items:center;gap:6px" },
+          h("strong", { class: "small" }, `${idx + 1}. ${STAGE_LABEL[stage]}`),
+          h("span", { class: done ? "chip chip-ok" : "chip" }, stageSummary[stage])),
+        h("div", { class: "row wrap", style: "gap:6px;margin-top:6px" },
+          h("button", {
+            class: "sm ghost",
+            title: `只重跑「${STAGE_LABEL[stage]}」（覆蓋此階段）`,
+            onclick: () => runJob([stage], true),
+          }, "單跑"),
+          idx < STAGES.length - 1 ? h("button", {
+            class: "sm",
+            title: `覆蓋並從「${STAGE_LABEL[stage]}」一路重跑到「分鏡」（${tail.map((s) => STAGE_LABEL[s]).join(" → ")}）`,
+            onclick: () => runJob(tail, true),
+          }, "從這往下重跑") : ""));
+    }));
+
     wrap.append(h("div", { class: "card" }, h("h3", {}, "章節"), picker,
-      h("div", { class: "row wrap" },
+      h("div", { class: "row wrap", style: "margin-top:8px" },
         h("button", { onclick: async () => {
           try {
             const out = await api(`${base}/${projectId}/chapter/${chapter}/source`, { body: { from_book: true } });
@@ -626,141 +876,663 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
         } }, "從這本書的章節寫入原著"),
         h("button", { class: "sm", onclick: () => runJob(STAGES) }, "跑四個文字階段"),
         h("button", { class: "sm ghost", title: "覆蓋已存在的切對話／規劃／劇本／分鏡",
-          onclick: () => runJob(STAGES, true) }, "重跑四個文字階段（覆蓋）"))));
+          onclick: () => runJob(STAGES, true) }, "重跑四個文字階段（覆蓋）")),
+      stageRows));
 
-    const board = await api(`${base}/${projectId}/chapter/${chapter}/storyboard`, { signal: ctx.signal });
-    const pages = (storyboardDoc(board).pages) || [];
-    wrap.append(pages.length
-      ? h("div", { class: "card muted" }, `這一章已有分鏡：${pages.length} 頁、${pages.reduce((sum, page) => sum + (page.panels || []).length, 0)} 格。到「分鏡」分頁看內容。`)
-      : h("div", { class: "card muted" }, "這一章還沒有分鏡；上面按「跑四個文字階段」（切對話 → 改編規劃 → 劇本 → 分鏡）。"));
+    const ART_TABS = [
+      ["source", `原著${art.source && art.source.exists ? " ✓" : ""}`],
+      ["annotate", `切對話${stageReady.annotate ? " ✓" : ""}`],
+      ["plan", `改編規劃${stageReady.plan ? " ✓" : ""}`],
+      ["script", `劇本${stageReady.script ? " ✓" : ""}`],
+      ["storyboard", `分鏡摘要${stageReady.storyboard ? " ✓" : ""}`],
+    ];
+    if (!ART_TABS.some(([k]) => k === chapterArtifactTab)) chapterArtifactTab = "plan";
+
+    const artPanes = {
+      source: h("div", {},
+        art.source && art.source.exists
+          ? h("div", {},
+              h("div", { class: "small muted" }, `${art.source.path}（${(art.source.text || "").length} 字）`),
+              h("pre", { class: "small", style: "white-space:pre-wrap;max-height:480px;overflow:auto;margin-top:8px" }, art.source.text || ""))
+          : h("div", { class: "muted small" }, "尚未寫入原著；先按上方「從這本書的章節寫入原著」。")),
+      annotate: renderScenesView(art.annotate),
+      plan: renderPlanView(art.plan),
+      script: h("div", {},
+        art.script && art.script.exists
+          ? h("div", {},
+              h("div", { class: "small muted" }, `${art.script.path}（共 ${(art.script.pages || []).length} 頁）`),
+              renderIssuesBox(art.script.issues),
+              h("pre", { class: "small", style: "white-space:pre-wrap;max-height:520px;overflow:auto;margin-top:8px" }, art.script.text || ""))
+          : h("div", { class: "muted small" }, "尚未產生劇本（script）。")),
+      storyboard: h("div", {},
+        stageReady.storyboard
+          ? h("div", {},
+              h("div", { class: "row wrap", style: "align-items:center;gap:10px" },
+                h("span", {}, `這一章已有分鏡：${art.storyboard.pages} 頁、${art.storyboard.panels} 格。`),
+                h("button", { class: "sm", onclick: () => {
+                  tab = "storyboard";
+                  FE.store.set(TAB_KEY, tab);
+                  show();
+                } }, "前往「分鏡」分頁檢視")),
+              renderIssuesBox(art.storyboard.issues))
+          : h("div", { class: "muted small" }, "這一章還沒有分鏡；可按「跑四個文字階段」或從任一階段往下重跑。")),
+    };
+
+    const artBtns = {};
+    const selectArt = (key) => {
+      chapterArtifactTab = key;
+      FE.store.set("comic_chapter_artifact_tab", key);
+      for (const [k] of ART_TABS) {
+        artPanes[k].hidden = k !== key;
+        artBtns[k].className = tabClass(k === key);
+      }
+    };
+    const artBar = h("div", { class: "tabs", style: "margin-bottom:10px" }, ART_TABS.map(([k, label]) => {
+      const btn = h("div", { class: tabClass(k === chapterArtifactTab), onclick: () => selectArt(k) }, label);
+      artBtns[k] = btn;
+      return btn;
+    }));
+    selectArt(chapterArtifactTab);
+
+    wrap.append(h("div", { class: "card" },
+      h("h3", {}, "中間產物檢視"),
+      artBar,
+      artPanes.source, artPanes.annotate, artPanes.plan, artPanes.script, artPanes.storyboard));
     return wrap;
   }
 
-  /* ---------------------------------------------------------------- 分鏡（唯讀看板） */
+  /* ---------------------------------------------------------------- 分鏡（互動改版型與編輯，對齊 T2C） */
   const SHOT_LABEL = {
     extreme_close: "大特寫", close: "特寫", medium: "中景",
     full: "全身", wide: "遠景", extreme_wide: "大遠景",
   };
+  const ANGLE_LABEL = {
+    eye: "平視", low: "仰角", high: "俯角", bird: "鳥瞰", dutch: "斜角",
+  };
 
-  function boardPanel(panel, row, image) {
-    const rawPick = row && row.pick;
-    const pick = typeof rawPick === "string" ? rawPick : (rawPick && (rawPick.image || rawPick.file)) || "";
-    const bubbles = (panel.bubbles || []).map((bubble) => {
-      const kind = LETTER_KIND_LABEL[(bubble && bubble.kind) || ""] || (bubble && bubble.kind) || "對白";
-      const who = bubble && bubble.speaker ? `${bubble.speaker}：` : "";
-      return `${kind}　${who}${(bubble && bubble.text) || ""}`;
-    });
-    const speeches = bubbles.length ? bubbles : ((row && row.lines) || []);
-    const sfx = (panel.sfx || []).map((item) => (item && item.text) || "").filter(Boolean);
-    return h("div", { class: "card", style: "margin:0" },
-      h("div", { class: "row" },
-        h("strong", {}, panel.id || ""),
-        panel.shot ? h("span", { class: "chip chip-info" }, SHOT_LABEL[panel.shot] || panel.shot) : "",
-        panel.angle ? h("span", { class: "chip" }, panel.angle) : "",
-        h("span", { class: "grow" }),
-        h("span", { class: "small muted" }, pick ? "已選圖" : "未選圖")),
-      pick
-        ? h("img", { src: image(pick, "render"), title: pick, style: "width:100%;max-height:220px;object-fit:contain;background:var(--bg);border-radius:8px;margin:8px 0" })
-        : h("div", { class: "small muted", style: "margin:8px 0" }, "尚未選圖（到「出圖」分頁挑一張）"),
-      panel.scene ? h("div", { class: "small", style: "margin-bottom:6px" }, panel.scene) : "",
-      (panel.characters || []).length
-        ? h("div", { class: "small" }, panel.characters.map((character) =>
-          h("div", {}, `${character.id}${character.pose ? `　${character.pose}` : ""}${character.expression ? `（${character.expression}）` : ""}`)))
-        : "",
-      speeches.length
-        ? h("div", { class: "small", style: "margin-top:6px" }, speeches.map((text) => h("div", {}, text)))
-        : h("div", { class: "small muted", style: "margin-top:6px" }, "這一格沒有台詞"),
-      sfx.length ? h("div", { class: "small muted", style: "margin-top:4px" }, `狀聲詞：${sfx.join("、")}`) : "",
-      h("details", { style: "margin-top:8px" }, h("summary", { class: "small" }, "看這一格 JSON"),
-        h("pre", { class: "log", style: "max-height:220px" }, JSON.stringify(panel, null, 2))));
+  function svgEl(tag, attrs, children) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === "onclick") el.addEventListener("click", v);
+      else if (v != null) el.setAttribute(k, String(v));
+    }
+    for (const ch of (children || [])) {
+      if (ch == null) continue;
+      el.appendChild(typeof ch === "string" ? document.createTextNode(ch) : ch);
+    }
+    return el;
   }
 
   async function storyboardPane() {
     if (!projectId) return h("div", { class: "card muted" }, "先在「專案」分頁選一個專案。");
     const image = (path, kind) => `${base}/${projectId}/chapter/${chapter}/image?kind=${kind}&path=${encodeURIComponent(path)}`;
     const payload = await api(`${base}/${projectId}/chapter/${chapter}/storyboard`, { signal: ctx.signal });
-    const doc = storyboardDoc(payload);
-    const pages = doc.pages || [];
-    if (!pages.length) {
+    const rawBoard = storyboardDoc(payload);
+    if (!(rawBoard.pages || []).length) {
       return h("div", { class: "card muted" }, "這一章還沒有分鏡；先到「章節」分頁跑「切對話 → 改編規劃 → 劇本 → 分鏡」。");
     }
+
+    const templates = payload.templates || {};
+    const customKeys = new Set(payload.custom_templates || []);   // 「分鏡版型」分頁存的自訂模板，下拉標「專案」
+    const pageMeta = payload.page || { width_mm: 182, height_mm: 257 };
+    const charMap = Object.fromEntries((payload.characters || []).map((c) => [c.id, c.name || c.id]));
+    const locList = payload.locations || [];
+    const locMap = Object.fromEntries(locList.map((l) => [l.id, l.name || l.id]));
+    const charName = (id) => charMap[id] || id;
+    const locName = (id) => locMap[id] || id;
+
+    const board = JSON.parse(JSON.stringify(rawBoard));
+    let issues = (payload.storyboard && payload.storyboard.issues) || [];
+    let dirty = false;
+    let sel = null;   // { pi, ki }
+
     const rows = {};
-    let panelsBroken = false;
     try {
       const panelPayload = await api(`${base}/${projectId}/chapter/${chapter}/panels`, { signal: ctx.signal });
       for (const row of panelPayload.panels || []) rows[row.id] = row;
-    } catch (error) { panelsBroken = true; }   // 選圖狀態讀不到不擋看板，只是沒有縮圖
-    const total = pages.reduce((sum, page) => sum + (page.panels || []).length, 0);
+    } catch (_) { /* 選圖狀態讀不到不擋分鏡編輯 */ }
     const pickedOf = (panel) => {
       const r = rows[panel.id];
       const raw = r && r.pick;
       return typeof raw === "string" ? raw : (raw && (raw.image || raw.file)) || "";
     };
-    const pageNums = pages.map((p) => p.page);
-    if (boardPage !== "all" && !pageNums.includes(boardPage)) {
-      boardPage = pageNums[0];
+
+    const statusEl = h("span", { class: "small muted" });
+    const issuesHost = h("div");
+    const navHost = h("div", { class: "stack", style: "gap:6px;margin-bottom:10px" });   // 第一列：上一頁／下一頁；第二列：頁碼選單
+    const pagesHost = h("div");
+    const editorHost = h("div");
+    const jsonPre = h("pre", { class: "log", style: "max-height:360px" });
+
+    const markDirty = (redrawEditor) => {
+      dirty = true;
+      statusEl.textContent = "尚未存檔";
+      statusEl.style.color = "var(--warn, #b45309)";
+      drawBoard();
+      if (redrawEditor) drawEditor();
+    };
+
+    const saveBoard = async () => {
+      try {
+        const res = await api(`${base}/${projectId}/chapter/${chapter}/storyboard`, {
+          method: "PUT",
+          body: { storyboard: board },
+        });
+        dirty = false;
+        issues = res.issues || [];
+        statusEl.textContent = "已存檔";
+        statusEl.style.color = "var(--ok, #15803d)";
+        toast("分鏡已存檔", "ok");
+        drawIssues();
+        drawBoard();
+      } catch (error) { failIt(error); }
+    };
+
+    const discardBoard = async () => {
+      if (dirty && !(await FE.confirm("放棄目前未存檔的分鏡修改？", { ok: "放棄修改", danger: true }))) return;
+      show();
+    };
+
+    const drawIssues = () => {
+      issuesHost.replaceChildren(renderIssuesBox(issues));
+    };
+
+    function miniPage(page, pi, tpl) {
+      const W = 96;
+      const H = Math.round(W * (pageMeta.height_mm || 257) / (pageMeta.width_mm || 182));
+      const dark = page.bg === "black";
+      const shapes = tpl.shapes || [];
+      const bgRect = svgEl("rect", {
+        x: 0, y: 0, width: W, height: H, rx: 3,
+        fill: dark ? "#1a1a1a" : "var(--bg, #f5f2ea)",
+        stroke: "var(--border, #c8c2b4)", "stroke-width": 1,
+      });
+      const cells = (tpl.panels || []).map((b, i) => {
+        const ki = (page.panels || []).findIndex((p) => p.slot === i + 1);
+        const isSel = sel && sel.pi === pi && sel.ki === ki;
+        const poly = shapes[i];
+        const fill = isSel
+          ? "color-mix(in srgb, var(--accent, #8b3a2b) 24%, var(--surface, #fff))"
+          : (dark ? "#2d2d2d" : "#ebe5d8");
+        const stroke = isSel ? "var(--accent, #8b3a2b)" : (dark ? "#e5e5e5" : "#8c8577");
+        const sw = isSel ? 1.8 : 1;
+        let shapeNode;
+        let cx = (b[0] + b[2]) / 2 * W;
+        let cy = (b[1] + b[3]) / 2 * H;
+        if (Array.isArray(poly) && poly.length >= 3) {
+          const pts = poly.map(([x, y]) => `${(x * W).toFixed(1)},${(y * H).toFixed(1)}`).join(" ");
+          shapeNode = svgEl("polygon", { points: pts, fill, stroke, "stroke-width": sw });
+          cx = poly.reduce((s, [x]) => s + x, 0) / poly.length * W;
+          cy = poly.reduce((s, [, y]) => s + y, 0) / poly.length * H;
+        } else {
+          shapeNode = svgEl("rect", {
+            x: (b[0] * W + 1.5).toFixed(1),
+            y: (b[1] * H + 1.5).toFixed(1),
+            width: Math.max(2, (b[2] - b[0]) * W - 3).toFixed(1),
+            height: Math.max(2, (b[3] - b[1]) * H - 3).toFixed(1),
+            fill, stroke, "stroke-width": sw,
+          });
+        }
+        const label = svgEl("text", {
+          x: cx.toFixed(1), y: (cy + 3.5).toFixed(1),
+          "text-anchor": "middle", "font-size": "10",
+          fill: isSel ? "var(--accent, #8b3a2b)" : (dark ? "#f5f5f5" : "#4a463d"),
+          "font-weight": isSel ? "700" : "500",
+        }, [String(i + 1)]);
+        return svgEl("g", {
+          style: "cursor:pointer",
+          onclick: () => { if (ki >= 0) { sel = { pi, ki }; drawBoard(); drawEditor(); } },
+        }, [shapeNode, label]);
+      });
+      return svgEl("svg", {
+        width: W, height: H, viewBox: `0 0 ${W} ${H}`,
+        style: "flex:0 0 auto;display:block",
+        "aria-label": "格子配置（右翻）",
+      }, [bgRect, ...cells]);
+    }
+
+    function changeTemplate(pi, key) {
+      const page = board.pages[pi];
+      const tpl = templates[key];
+      if (!tpl) return;
+      const count = (tpl.panels || []).length;
+      if (page.panels.length > count && !window.confirm(`模板「${key}」只有 ${count} 格，第 ${count + 1} 格以後會被刪掉。確定嗎？`)) {
+        drawBoard();
+        return;
+      }
+      page.template = key;
+      page.panels = page.panels.slice(0, count);
+      for (let s = page.panels.length + 1; s <= count; s += 1) {
+        page.panels.push({
+          slot: s,
+          id: `p${String(page.page).padStart(3, "0")}_k${s}`,
+          shot: "medium",
+          angle: "eye",
+          scene: "",
+          characters: [],
+          bubbles: [],
+        });
+      }
+      if (sel && sel.pi === pi && sel.ki >= count) sel = null;
+      markDirty(true);
+    }
+
+    function addPage() {
+      const no = board.pages.length ? Math.max(...board.pages.map((p) => p.page)) + 1 : 1;
+      board.pages.push({
+        page: no,
+        template: templates["1"] ? "1" : (Object.keys(templates)[0] || "1"),
+        panels: [{
+          slot: 1,
+          id: `p${String(no).padStart(3, "0")}_k1`,
+          shot: "medium",
+          angle: "eye",
+          scene: "",
+          characters: [],
+          bubbles: [],
+        }],
+      });
+      boardPage = no;
+      sel = { pi: board.pages.length - 1, ki: 0 };
+      markDirty(true);
+    }
+
+    function removeLastPage() {
+      if (board.pages.length <= 1) return;
+      const last = board.pages[board.pages.length - 1];
+      if (!window.confirm(`刪除第 ${last.page} 頁？（按「存檔」後才會寫入檔案）`)) return;
+      board.pages.pop();
+      if (boardPage === last.page) boardPage = board.pages[board.pages.length - 1].page;
+      sel = null;
+      markDirty(true);
+    }
+
+    function drawEditor() {
+      if (!sel || !board.pages[sel.pi] || !board.pages[sel.pi].panels[sel.ki]) {
+        editorHost.replaceChildren(h("div", { class: "card muted small" }, "點選上方表格中的任一格，即可展開編輯鏡頭、畫面描述、無框出血與台詞。"));
+        return;
+      }
+      const page = board.pages[sel.pi];
+      const panel = page.panels[sel.ki];
+      const pick = pickedOf(panel);
+      const bubbles = panel.bubbles || [];
+      const bubbleList = h("div", { class: "stack", style: "gap:6px;margin-top:6px" },
+        bubbles.length ? bubbles.map((b, bi) => h("div", { class: "row wrap", style: "gap:6px;align-items:center" },
+          h("span", { class: "chip" }, `${LETTER_KIND_LABEL[b.kind || "speech"] || b.kind || "對白"}${b.speaker ? `・${charName(b.speaker)}` : ""}`),
+          h("input", {
+            type: "text", value: b.text || "", style: "flex:1 1 260px",
+            oninput: (e) => { b.text = e.target.value; markDirty(false); },
+          }),
+          h("button", {
+            class: "sm ghost", title: "刪除這句台詞",
+            onclick: () => { bubbles.splice(bi, 1); markDirty(true); },
+          }, "✕")))
+          : h("div", { class: "small muted" }, "這一格目前沒有台詞。"));
+
+      editorHost.replaceChildren(h("div", { class: "card" },
+        h("div", { class: "row wrap", style: "justify-content:space-between;align-items:center;margin-bottom:8px" },
+          h("strong", {}, `編輯：第 ${page.page} 頁 第 ${panel.slot} 格（${panel.id || ""}）`),
+          h("button", { class: "sm ghost", onclick: () => { sel = null; drawBoard(); drawEditor(); } }, "收合編輯")),
+        pick ? h("img", {
+          src: image(pick, "render"), title: pick,
+          style: "max-height:180px;object-fit:contain;border-radius:6px;margin-bottom:8px;background:var(--bg)",
+        }) : "",
+        h("div", { class: "row wrap", style: "gap:10px;align-items:center;margin-bottom:8px" },
+          h("label", { class: "small" }, "鏡頭 ",
+            h("select", { onchange: (e) => { panel.shot = e.target.value; markDirty(false); } },
+              Object.entries(SHOT_LABEL).map(([v, label]) => h("option", { value: v, selected: (panel.shot || "medium") === v }, label)))),
+          h("label", { class: "small" }, "視角 ",
+            h("select", { onchange: (e) => { panel.angle = e.target.value; markDirty(false); } },
+              Object.entries(ANGLE_LABEL).map(([v, label]) => h("option", { value: v, selected: (panel.angle || "eye") === v }, label)))),
+          h("label", { class: "small" }, "地點 ",
+            h("select", { onchange: (e) => { if (e.target.value) panel.location = e.target.value; else delete panel.location; markDirty(false); } },
+              h("option", { value: "", selected: !panel.location }, "（無）"),
+              ...locList.map((loc) => h("option", { value: loc.id, selected: panel.location === loc.id }, loc.name || loc.id)))),
+          h("label", { class: "small", title: "不畫格框、直接貼齊頁邊出血（常用於關鍵大格或回憶）" },
+            h("input", {
+              type: "checkbox", checked: panel.border === false,
+              onchange: (e) => { if (e.target.checked) panel.border = false; else delete panel.border; markDirty(false); },
+            }), " 無框出血")),
+        h("div", { style: "margin-bottom:8px" },
+          h("div", { class: "small muted", style: "margin-bottom:4px" }, "畫面描述（英文，送給生圖模型）"),
+          h("textarea", {
+            rows: 3, style: "width:100%",
+            oninput: (e) => { panel.scene = e.target.value; markDirty(false); },
+          }, panel.scene || "")),
+        h("div", {},
+          h("div", { class: "small muted" }, "台詞（改完請按「存檔」）"),
+          bubbleList),
+        h("details", { style: "margin-top:8px" },
+          h("summary", { class: "small muted", style: "cursor:pointer" }, "看這一格 JSON"),
+          h("pre", { class: "log", style: "max-height:220px" }, JSON.stringify(panel, null, 2)))));
+    }
+
+    function drawBoard() {
+      const pages = board.pages || [];
+      const pageNums = pages.map((p) => p.page);
+      if (boardPage !== "all" && !pageNums.includes(boardPage)) {
+        boardPage = pageNums.length ? pageNums[0] : "all";
+      }
+      const totalPanels = pages.reduce((sum, p) => sum + (p.panels || []).length, 0);
+      const idx = boardPage === "all" ? -1 : pageNums.indexOf(boardPage);
+
+      navHost.replaceChildren(
+        h("div", { class: "row", style: "gap:8px" },
+          h("button", {
+            class: "sm", disabled: boardPage === "all" || idx <= 0,
+            onclick: () => { boardPage = pageNums[idx - 1]; sel = null; drawBoard(); drawEditor(); },
+          }, "← 上一頁"),
+          h("button", {
+            class: "sm", disabled: boardPage === "all" || idx < 0 || idx >= pageNums.length - 1,
+            onclick: () => { boardPage = pageNums[idx + 1]; sel = null; drawBoard(); drawEditor(); },
+          }, "下一頁 →")),
+        h("select", {
+          "aria-label": "分鏡頁碼",
+          onchange: (e) => {
+            boardPage = e.target.value === "all" ? "all" : Number(e.target.value);
+            sel = null;
+            drawBoard();
+            drawEditor();
+          },
+        },
+          h("option", { value: "all", selected: boardPage === "all" }, `全部頁（共 ${pages.length} 頁・${totalPanels} 格）`),
+          ...pages.map((pg) => h("option", { value: String(pg.page), selected: boardPage === pg.page },
+            `第 ${pg.page} 頁（${pg.template || "?"} · ${(pg.panels || []).length} 格）`)))
+      );
+
+      const shownEntries = boardPage === "all"
+        ? pages.map((page, pi) => ({ page, pi }))
+        : pages.map((page, pi) => ({ page, pi })).filter(({ page }) => page.page === boardPage);
+
+      pagesHost.replaceChildren(
+        ...shownEntries.map(({ page, pi }) => {
+          const tpl = templates[page.template];
+          const panels = page.panels || [];
+          const tplSelect = h("select", {
+            "aria-label": `第 ${page.page} 頁模板`,
+            style: "flex:1 1 280px;max-width:520px",
+            onchange: (e) => changeTemplate(pi, e.target.value),
+          }, Object.entries(templates).map(([k, t]) => h("option", { value: k, selected: k === page.template },
+            `${k}：${t.name || k}（${(t.panels || []).length} 格${customKeys.has(k) ? "・專案" : ""}）`)));
+
+          return h("div", { class: "card", style: "margin-top:0" },
+            h("div", { class: "row wrap", style: "gap:10px;align-items:center;margin-bottom:8px" },
+              h("strong", {}, `第 ${page.page} 頁`),
+              tplSelect,
+              h("label", { class: "small", title: "日漫回憶篇常用：整頁改黑底白框" },
+                h("input", {
+                  type: "checkbox", checked: page.bg === "black",
+                  onchange: (e) => { if (e.target.checked) page.bg = "black"; else delete page.bg; markDirty(false); },
+                }), " 回憶黑底"),
+              h("span", { class: "grow" }),
+              pi === pages.length - 1 && pages.length > 1
+                ? h("button", { class: "sm ghost", onclick: () => removeLastPage() }, "刪除這一頁") : ""),
+            h("div", { style: "display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap" },
+              tpl ? miniPage(page, pi, tpl) : "",
+              h("div", { style: "flex:1 1 520px;overflow-x:auto" },
+                h("table", { class: "table", style: "width:100%" },
+                  h("thead", {}, h("tr", {}, ["格", "鏡頭", "地點", "畫面", "角色", "台詞"].map((t) => h("th", {}, t)))),
+                  h("tbody", {}, panels.map((panel, ki) => {
+                    const isSel = sel && sel.pi === pi && sel.ki === ki;
+                    const shotText = `${SHOT_LABEL[panel.shot || "medium"] || panel.shot || ""}${panel.angle && panel.angle !== "eye" ? "・" + (ANGLE_LABEL[panel.angle] || panel.angle) : ""}`;
+                    const sceneText = panel.scene || "（缺畫面）";
+                    const shortScene = sceneText.length > 180 ? sceneText.slice(0, 180) + "…" : sceneText;
+                    const chars = (panel.characters || []).map((c) => charName(c.id)).join("、");
+                    const lines = (panel.bubbles || []).map((b) => h("div", {},
+                      h("span", { class: "muted" }, `${LETTER_KIND_LABEL[b.kind || "speech"] || b.kind || "對白"}${b.speaker ? "・" + charName(b.speaker) : ""}：`),
+                      String(b.text || "").replace(/\n/g, "／")));
+                    return h("tr", {
+                      style: `cursor:pointer;${isSel ? "background:color-mix(in srgb, var(--accent, #8b3a2b) 10%, transparent)" : ""}`,
+                      onclick: () => { sel = { pi, ki }; drawBoard(); drawEditor(); },
+                    },
+                      h("td", { style: "white-space:nowrap;font-weight:600" }, String(panel.slot)),
+                      h("td", { style: "white-space:nowrap" }, shotText),
+                      h("td", { style: "white-space:nowrap" }, panel.location ? locName(panel.location) : "－"),
+                      h("td", { class: "small" }, shortScene),
+                      h("td", { class: "small", style: "white-space:nowrap" }, chars || "－"),
+                      h("td", { class: "small" }, lines.length ? lines : h("span", { class: "muted" }, "－")));
+                  }))))));
+        }),
+        h("div", { class: "row", style: "margin-top:8px" },
+          h("button", { class: "sm", onclick: () => addPage() }, "＋ 新增一頁"))
+      );
+      jsonPre.textContent = JSON.stringify(board, null, 2);
     }
 
     const wrap = h("div");
-    wrap.append(h("div", { class: "card" }, h("h3", {}, "分鏡（唯讀）"),
-      h("div", { class: "small muted" }, `第 ${chapter} 章 · ${pages.length} 頁 · ${total} 格。台詞以分鏡檔為準；在「嵌字」分頁改過的文字請看嵌字頁。`),
-      panelsBroken ? h("div", { class: "small muted" }, "選圖狀態讀不到，縮圖先不顯示。") : "",
-      h("details", { style: "margin-top:8px" }, h("summary", { class: "small" }, "看整章 JSON"),
-        h("pre", { class: "log", style: "max-height:360px" }, JSON.stringify(doc, null, 2)))));
+    wrap.append(
+      h("div", { class: "card" },
+        h("div", { class: "row wrap", style: "gap:8px;align-items:center" },
+          h("h3", { style: "margin:0" }, `分鏡（第 ${chapter} 章）`),
+          statusEl,
+          h("span", { class: "grow" }),
+          h("button", { class: "sm ghost", onclick: () => discardBoard() }, "放棄修改"),
+          h("button", { class: "sm primary", onclick: () => saveBoard() }, "存檔"),
+          h("button", { class: "sm", onclick: () => { tab = "render"; FE.store.set(TAB_KEY, tab); show(); } }, "下一步：出圖 →")),
+        issuesHost),
+      navHost,
+      pagesHost,
+      editorHost,
+      h("div", { class: "card" },
+        h("details", {}, h("summary", { class: "small muted", style: "cursor:pointer" }, "看整章 JSON"), jsonPre)));
 
-    const pageBarHost = h("div", { class: "row wrap", style: "gap:6px;margin-bottom:8px;align-items:center" });
-    const navBarHost = h("div", { class: "row wrap", style: "gap:8px;margin-bottom:10px;align-items:center" });
-    const pagesHost = h("div");
-
-    const drawBoard = () => {
-      pageBarHost.replaceChildren(
-        ...pages.map((page) => {
-          const panels = page.panels || [];
-          const doneCount = panelsBroken ? 0 : panels.filter((pl) => Boolean(pickedOf(pl))).length;
-          const full = !panelsBroken && panels.length > 0 && doneCount === panels.length;
-          const active = boardPage === page.page;
-          const label = panelsBroken
-            ? `第 ${page.page} 頁（${panels.length} 格）`
-            : `第 ${page.page} 頁 ${doneCount}/${panels.length}${full ? " ✓" : ""}`;
-          return h("button", {
-            class: active ? "sm primary" : "sm",
-            style: !active && full ? "border-color:var(--ok);color:var(--ok)" : "",
-            onclick: () => { boardPage = page.page; drawBoard(); },
-          }, label);
-        }),
-        h("button", {
-          class: boardPage === "all" ? "sm primary" : "sm ghost",
-          onclick: () => { boardPage = "all"; drawBoard(); },
-        }, `全部（${total} 格）`)
-      );
-
-      if (boardPage !== "all") {
-        const idx = pageNums.indexOf(boardPage);
-        navBarHost.style.display = "";
-        navBarHost.replaceChildren(
-          h("button", { class: "sm ghost", disabled: idx <= 0,
-            onclick: () => { boardPage = pageNums[idx - 1]; drawBoard(); } }, "← 上一頁"),
-          h("button", { class: "sm ghost", disabled: idx < 0 || idx >= pageNums.length - 1,
-            onclick: () => { boardPage = pageNums[idx + 1]; drawBoard(); } }, "下一頁 →"),
-          h("span", { class: "small muted" }, `目前第 ${idx + 1} / ${pageNums.length} 頁`)
-        );
-      } else {
-        navBarHost.style.display = "none";
-        navBarHost.replaceChildren();
-      }
-
-      const shown = boardPage === "all" ? pages : pages.filter((p) => p.page === boardPage);
-      pagesHost.replaceChildren(...shown.map((page) => {
-        const panels = page.panels || [];
-        return h("div", { class: "card", style: "margin-top:0" },
-          h("h3", { style: "margin-top:0" }, `第 ${page.page} 頁`),
-          h("div", { class: "small muted", style: "margin-bottom:8px" }, `${page.template || "（沒有模板）"}　${panels.length} 格`),
-          h("div", { class: "grid" }, panels.map((panel) => boardPanel(panel, rows[panel.id], image))));
-      }));
-    };
-
+    drawIssues();
     drawBoard();
-    wrap.append(h("div", { class: "card" }, pageBarHost, navBarHost, pagesHost));
+    drawEditor();
+    return wrap;
+  }
+
+  /* ---------------------------------------------------------------- 分鏡版型（t2c 1.19.0） */
+  // 兩個子分頁：現有版型（內建＋專案自訂，畫出格子長相）／自訂版型（貼上或匯入 JSON → 檢查並預覽 → 存進專案）。
+  // 存在漫畫專案的 layouts/custom.json，project.yaml 用 merge 疊上；「分鏡」分頁的模板下拉會出現（標「專案」）。
+  const LAYOUT_MOOD = { quiet: "日常對話", reveal: "登場揭示", suspense: "懸念", climax: "高潮爆發", action: "動作衝突（斜格）", montage: "快速蒙太奇", any: "通用" };
+  const LAYOUT_TURN = { before: "翻頁前（偶數頁）", after: "翻頁後（奇數頁）" };
+  const LAYOUT_DRAFT_KEY = `${TAB_KEY}_layouts_draft`;
+  const LAYOUT_EXAMPLE = {
+    templates: {
+      my3r: { name: "右大格配左二（自訂範例）", mood: "reveal", turn: "after", panels: [[0.4, 0, 1, 1], [0, 0, 0.4, 0.5], [0, 0.5, 0.4, 1]] },
+      my2slant: { name: "斜切兩格（自訂範例）", mood: "action", panels: [[0, 0, 1, 0.55], [0, 0.45, 1, 1]],
+        shapes: [[[0, 0], [1, 0], [1, 0.45], [0, 0.55]], [[0, 0.55], [1, 0.45], [1, 1], [0, 1]]] },
+    },
+  };
+  let layoutsSub = FE.store.get(`${TAB_KEY}_layouts_sub`, "list") === "custom" ? "custom" : "list";
+  const layoutFilters = { count: "", source: "", mood: "", q: "" };
+
+  /** JSON 縮排，但最內層的數字陣列（[x0, y0, x1, y1]、[x, y]）留在同一行。 */
+  function layoutPretty(obj) {
+    return JSON.stringify(obj, null, 2).replace(/\[\s*(-?[\d.]+(?:,\s*-?[\d.]+)*)\s*\]/g, (_, inner) => `[${inner.replace(/\s+/g, " ")}]`);
+  }
+  function layoutJson(t) {
+    const out = {};
+    for (const k of ["name", "mood", "turn", "panels", "shapes"]) if (t[k] !== undefined) out[k] = t[k];
+    return out;
+  }
+  /** 模板縮圖：斜格畫多邊形；數字是右翻閱讀順序。 */
+  function layoutSvg(tpl, page) {
+    const W = 100, H = 100 * ((page && page.height_mm) || 257) / ((page && page.width_mm) || 182), pad = 1.2;
+    const cells = (tpl.panels || []).map((b, i) => {
+      const shape = tpl.shapes && tpl.shapes[i];
+      const node = shape
+        ? svgEl("polygon", { points: shape.map(([x, y]) => `${x * W},${y * H}`).join(" "), fill: "var(--side, #eee)", stroke: "#4a463d", "stroke-width": 1.2 })
+        : svgEl("rect", { x: b[0] * W + pad, y: b[1] * H + pad, width: Math.max(0, (b[2] - b[0]) * W - pad * 2), height: Math.max(0, (b[3] - b[1]) * H - pad * 2),
+          fill: "var(--side, #eee)", stroke: "#4a463d", "stroke-width": 1.2 });
+      return svgEl("g", {}, [node, svgEl("text", { x: (b[0] + b[2]) / 2 * W, y: (b[1] + b[3]) / 2 * H + 4, "text-anchor": "middle", "font-size": 11, fill: "#6b665a" }, [String(i + 1)])]);
+    });
+    return svgEl("svg", { viewBox: `-2 -2 ${W + 4} ${H + 4}`, style: "width:100%;max-width:150px;height:auto;display:block;margin:0 auto",
+      "aria-label": `${tpl.name || ""}（${(tpl.panels || []).length} 格）` },
+    [svgEl("rect", { x: 0, y: 0, width: W, height: H, fill: "none", stroke: "#c9c2b0", "stroke-width": 0.8, "stroke-dasharray": "3 2" }), ...cells]);
+  }
+
+  async function layoutsPane() {
+    if (!projectId) return h("div", { class: "card muted" }, "先在「專案」分頁選一個專案。");
+    const url = `${base}/${projectId}/layouts`;
+    let lib = await api(url, { signal: ctx.signal });
+    let fresh = new Set();
+    const wrap = h("div");
+    const head = h("div", { class: "card" });
+    const listPane = h("div");
+    const customPane = h("div");
+    const subBar = h("div", { class: "tabs", style: "margin-bottom:10px" });
+
+    function drawHead() {
+      const info = lib.layout || {};
+      const mine = lib.templates.filter((t) => t.source === "project").length;
+      head.replaceChildren(...[
+        h("h3", {}, "分鏡版型"),
+        h("div", { class: "small muted" }, `分鏡每一頁用哪一種格子切法。內建 ${lib.templates.length - mine} 種${mine ? `、這個專案自訂 ${mine} 種` : ""}；自訂的會出現在「分鏡」分頁的模板下拉（標「專案」）。`),
+        info.file ? h("div", { class: "small muted" }, `專案版型檔：${info.file}（${info.mode === "replace" ? "覆寫：只用專案的模板" : "疊加在內建模板上"}）`) : null,
+      ].filter(Boolean));
+    }
+    function drawSub() {
+      subBar.replaceChildren(...[["list", "現有版型"], ["custom", "自訂版型（JSON）"]].map(([k, label]) =>
+        h("div", { class: tabClass(k === layoutsSub), onclick: () => { layoutsSub = k; FE.store.set(`${TAB_KEY}_layouts_sub`, k); drawSub(); } }, label)));
+      listPane.hidden = layoutsSub !== "list";
+      customPane.hidden = layoutsSub !== "custom";
+    }
+
+    /* ── 現有版型 ── */
+    const grid = h("div", { style: "display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px" });
+    const countSel = h("select", { "aria-label": "格數", onchange: () => { layoutFilters.count = countSel.value; drawGrid(); } });
+    const sourceSel = h("select", { "aria-label": "來源", onchange: () => { layoutFilters.source = sourceSel.value; drawGrid(); } },
+      [["", "全部"], ["builtin", "內建"], ["project", "這個專案自訂"]].map(([v, l]) => h("option", { value: v, selected: v === layoutFilters.source }, l)));
+    const moodSel = h("select", { "aria-label": "用途", onchange: () => { layoutFilters.mood = moodSel.value; drawGrid(); } },
+      h("option", { value: "" }, "全部"), ...Object.entries(LAYOUT_MOOD).map(([v, l]) => h("option", { value: v, selected: v === layoutFilters.mood }, `${l}（${v}）`)));
+    const search = h("input", { type: "search", placeholder: "代號或名稱", value: layoutFilters.q, "aria-label": "搜尋版型",
+      oninput: () => { layoutFilters.q = search.value.trim().toLowerCase(); drawGrid(); } });
+    function drawCounts() {
+      const counts = [...new Set(lib.templates.map((t) => t.panels.length))].sort((a, b) => a - b);
+      countSel.replaceChildren(h("option", { value: "" }, "全部"), ...counts.map((c) => h("option", { value: String(c), selected: String(c) === layoutFilters.count }, `${c} 格`)));
+    }
+
+    function card(t, preview) {
+      const used = (lib.usage || {})[t.key] || [];
+      const jsonBox = h("pre", { hidden: true, style: "max-height:16rem;overflow:auto;font-size:12px;white-space:pre;background:var(--side);padding:6px;border-radius:6px" },
+        layoutPretty({ [t.key]: layoutJson(t) }));
+      const source = t.source === "project"
+        ? badge(t.overrides_builtin ? "專案（蓋掉內建）" : "專案", t.overrides_builtin ? "warn" : "info")
+        : badge("內建", "");
+      return h("div", { class: "card", style: "margin:0" + (fresh.has(t.key) ? ";border-color:var(--accent)" : "") },
+        layoutSvg(t, lib.page),
+        h("div", { class: "row", style: "margin-top:6px" }, h("code", {}, t.key), h("span", { class: "grow" }), preview ? null : source),
+        h("strong", {}, t.name || t.key),
+        h("div", { class: "row wrap", style: "gap:4px;margin:4px 0" },
+          badge(`${t.panels.length} 格`, ""),
+          t.shapes && t.shapes.some(Boolean) ? badge("斜格", "") : null,
+          t.mood ? badge(LAYOUT_MOOD[t.mood] || t.mood, "") : null,
+          t.turn ? badge(LAYOUT_TURN[t.turn] || t.turn, "") : null),
+        preview ? null : h("div", { class: "small muted", title: used.join("、") },
+          used.length ? `用在 ${used.length} 頁：${used.slice(0, 3).join("、")}${used.length > 3 ? "…" : ""}` : "還沒有分鏡用它"),
+        preview ? null : h("div", { class: "row wrap", style: "gap:6px;margin-top:6px" },
+          h("button", { class: "sm ghost", onclick: () => { jsonBox.hidden = !jsonBox.hidden; } }, "看 JSON"),
+          h("button", { class: "sm", title: "把這個版型的 JSON 帶到「自訂版型」改一改，存成新的", onclick: () => copyToEditor(t) }, "複製成新版型"),
+          t.source === "project" ? h("button", { class: "sm", style: "color:var(--bad)", disabled: used.length > 0,
+            title: used.length ? "還有分鏡在用，先到分鏡分頁換掉" : "從這個專案刪掉", onclick: () => removeLayout(t.key) }, "刪除") : null),
+        jsonBox);
+    }
+    function drawGrid() {
+      const f = layoutFilters;
+      const rows = lib.templates.filter((t) => (!f.count || t.panels.length === Number(f.count)) && (!f.source || t.source === f.source)
+        && (!f.mood || t.mood === f.mood) && (!f.q || t.key.toLowerCase().includes(f.q) || String(t.name || "").toLowerCase().includes(f.q)));
+      rows.sort((a, b) => (a.source === b.source ? a.panels.length - b.panels.length || a.key.localeCompare(b.key) : a.source === "project" ? -1 : 1));
+      grid.replaceChildren(...(rows.length ? rows.map((t) => card(t, false)) : [h("div", { class: "muted" }, "沒有符合條件的版型。")]));
+    }
+    listPane.append(
+      h("div", { class: "row wrap", style: "gap:10px;align-items:flex-end;margin-bottom:8px" },
+        h("label", { class: "small muted stack", style: "gap:2px" }, "格數", countSel),
+        h("label", { class: "small muted stack", style: "gap:2px" }, "來源", sourceSel),
+        h("label", { class: "small muted stack", style: "gap:2px" }, "用途（mood）", moodSel),
+        h("label", { class: "small muted stack", style: "gap:2px" }, "搜尋", search)),
+      h("div", { class: "small muted", style: "margin-bottom:8px" }, "格子上的數字是右翻的閱讀順序（右上開始、同一排由右到左、再往下）；分鏡的第 N 格就是這裡的 N。"),
+      grid);
+
+    /* ── 自訂版型（JSON） ── */
+    const editor = h("textarea", { rows: 16, spellcheck: "false", style: "width:100%;font-family:var(--mono, monospace);font-size:13px",
+      oninput: () => FE.store.set(LAYOUT_DRAFT_KEY, editor.value) });
+    editor.value = FE.store.get(LAYOUT_DRAFT_KEY, "") || "";
+    const overwrite = h("input", { type: "checkbox" });
+    const preview = h("div");
+    const fileInput = h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: () => readFile() });
+    const setText = (text) => { editor.value = text; FE.store.set(LAYOUT_DRAFT_KEY, text); preview.replaceChildren(); };
+
+    function copyToEditor(t) {
+      let key = `${t.key}_my`;
+      for (let i = 2; lib.templates.some((x) => x.key === key); i += 1) key = `${t.key}_my${i}`;
+      setText(layoutPretty({ templates: { [key]: Object.assign(layoutJson(t), { name: `${t.name || t.key}（改）` }) } }));
+      layoutsSub = "custom"; FE.store.set(`${TAB_KEY}_layouts_sub`, "custom"); drawSub();
+      toast(`已帶入「${t.key}」，代號改成 ${key}；改好後按「檢查並預覽」`, "ok");
+    }
+    function readFile() {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      if (file.size > 1024 * 1024) { toast("檔案超過 1 MB，不像是版型檔", "warn"); return; }
+      const reader = new FileReader();
+      reader.onload = () => { setText(String(reader.result || "")); fileInput.value = ""; checkLayouts(); };
+      reader.onerror = () => toast("讀不到這個檔案", "warn");
+      reader.readAsText(file, "utf-8");
+    }
+    function showResult(out, saved) {
+      const c = out.conflicts || { builtin: [], project: [] };
+      const box = (kind, ...children) => h("div", { class: "card", style: `margin:0 0 8px;background:var(--${kind}-soft);border-color:transparent` }, ...children);
+      preview.replaceChildren(...[
+        saved ? box("ok", `已存進 ${saved.file}：新增 ${saved.added.length} 個${saved.updated.length ? `、更新 ${saved.updated.length} 個` : ""}。到「分鏡」分頁的模板下拉就找得到（標「專案」）。`) : null,
+        c.builtin.length ? box("warn", `和內建模板同名：${c.builtin.join("、")}。要蓋掉內建的，勾選「蓋掉同名的內建模板」；不然請改代號。`) : null,
+        c.project.length ? box("ok", `這個專案已經有：${c.project.join("、")}，存檔會更新成新的內容。`) : null,
+        (out.notes || []).length ? box("warn", h("ul", { style: "margin:0;padding-left:1.2em" }, out.notes.map((n) => h("li", {}, n)))) : null,
+        !saved && !(out.notes || []).length && !c.builtin.length ? box("ok", `格式正確：${(out.templates || []).length} 個模板，格子都鋪滿頁面。`) : null,
+        (out.templates || []).length ? h("div", { style: "display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px" },
+          out.templates.map((t) => card(t, true))) : null,
+      ].filter(Boolean));
+    }
+    async function checkLayouts() {
+      try {
+        showResult(await api(`${url}/check`, { body: { text: editor.value } }));
+      } catch (error) {
+        preview.replaceChildren(h("div", { class: "card bad" }, error.message));
+      }
+    }
+    async function saveLayouts() {
+      try {
+        const out = await api(`${url}/save`, { body: { text: editor.value, overwrite_builtin: overwrite.checked } });
+        lib = out.library;
+        fresh = new Set([...out.added, ...out.updated]);
+        toast(`已存 ${out.added.length + out.updated.length} 個版型`, "ok");
+        drawHead(); drawCounts(); drawGrid();
+        showResult({ templates: [], notes: out.notes, conflicts: { builtin: [], project: [] } }, out);
+      } catch (error) {
+        preview.replaceChildren(h("div", { class: "card bad" }, error.message));
+      }
+    }
+    async function removeLayout(key) {
+      if (!(await FE.confirm(`從這個專案刪掉版型「${key}」？（內建的不受影響）`, { danger: true, ok: "刪除" }))) return;
+      try {
+        const out = await api(`${url}/delete`, { body: { keys: [key] } });
+        lib = out.library;
+        fresh = new Set();
+        toast(`已刪除「${key}」`, "ok");
+        drawHead(); drawCounts(); drawGrid();
+      } catch (error) { failIt(error); }
+    }
+    customPane.append(h("div", { class: "card" },
+      h("div", { class: "small muted", style: "margin-bottom:8px" }, "貼上 JSON，或匯入 .json 檔。先「檢查並預覽」看格子長相，沒問題再「存進這個專案」。也可以在「現有版型」按「複製成新版型」從現成的改。"),
+      h("div", { class: "row wrap", style: "margin-bottom:8px" },
+        h("button", { onclick: () => fileInput.click() }, "匯入 JSON 檔…"), fileInput,
+        h("button", { class: "ghost", onclick: () => { setText(layoutPretty(LAYOUT_EXAMPLE)); checkLayouts(); } }, "填入範例"),
+        h("span", { class: "grow" }),
+        h("button", { onclick: () => checkLayouts() }, "檢查並預覽"),
+        h("button", { class: "primary", onclick: () => saveLayouts() }, "存進這個專案")),
+      editor,
+      h("label", { class: "small", style: "display:block;margin:6px 0" }, overwrite, " 蓋掉同名的內建模板（不勾的話，同名會擋下來）"),
+      h("details", { style: "margin:6px 0" }, h("summary", {}, "格式說明"),
+        h("ul", { class: "small" },
+          h("li", {}, "三種寫法都可以：{\"templates\": {代號: 模板, …}}；直接 {代號: 模板, …}；或單一模板 {\"key\": \"代號\", \"name\": …, \"panels\": […]}。"),
+          h("li", {}, "代號只能用小寫英文、數字、底線、連字號，例如 my4。和內建同名時要勾選上面的方框才會蓋掉。"),
+          h("li", {}, "panels：每一格是 [x0, y0, x1, y1]，0–1 的比例，左上 (0,0)、右下 (1,1)；依右翻閱讀順序排（右上開始、同排由右到左、再往下一排）。格子要彼此相接、剛好鋪滿，白邊在組版時才扣。"),
+          h("li", {}, "shapes（選填，斜格）：和 panels 一一對應；直角格寫 null，斜格寫凸多邊形的頂點 [[x, y], …]，panels 那一格要寫它的外接矩形。"),
+          h("li", {}, "mood（選填）：quiet、reveal、suspense、climax、action、montage、any。turn（選填）：before（翻頁前）或 after（翻頁後）。"))),
+      preview));
+
+    wrap.append(head, subBar, listPane, customPane);
+    drawHead(); drawCounts(); drawGrid(); drawSub();
     return wrap;
   }
 
@@ -775,7 +1547,41 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
       title: "每格要畫幾張候選；留空＝專案設定（project.yaml 的 candidates）",
       oninput: (event) => { renderCandidates = event.target.value; } });
     const canCompile = Boolean(status.storyboard_pages);
-    const rows = canCompile ? ((await api(`${base}/${projectId}/chapter/${chapter}/panels`, { signal: ctx.signal })).panels || []) : [];
+    const panelsUrl = `${base}/${projectId}/chapter/${chapter}/panels`;
+    let panelsData = {};
+    if (canCompile) {
+      try {
+        panelsData = await api(renderProfile ? `${panelsUrl}?profile=${encodeURIComponent(renderProfile)}` : panelsUrl, { signal: ctx.signal });
+      } catch (error) {
+        if (!renderProfile || (error && error.name === "AbortError")) throw error;
+        renderProfile = "";                                   // 記住的 profile 被刪了：退回專案設定再抓一次
+        FE.store.remove(`${TAB_KEY}_render_profile_${bookId}`);
+        panelsData = await api(panelsUrl, { signal: ctx.signal });
+      }
+    }
+    const rows = panelsData.panels || [];
+    if (panelsData.candidates) candidateInput.placeholder = `專案設定（${panelsData.candidates}）`;
+    // 出圖設定（照 t2c）：profile → 出圖預設 → 候選張數，整章出圖、補這一頁、補這一格、加畫都用這一組。
+    const profileInfo = panelsData.profiles || [];
+    const kindLabel = (k) => ({ anima: "Anima", moss: "MOSS-Image" }[String(k || "").toLowerCase()] || k || "");
+    const profileSelect = h("select", { id: "comic_render_profile", title: "這一次出圖用哪一組模型；同一臺 ComfyUI 一次只掛一組模型，換 profile 請先在 ComfyUI 換模型。",
+      onchange: (event) => {
+        renderProfile = event.target.value === panelsData.project_profile ? "" : event.target.value;
+        renderPreset = "";
+        if (renderProfile) FE.store.set(`${TAB_KEY}_render_profile_${bookId}`, renderProfile);
+        else FE.store.remove(`${TAB_KEY}_render_profile_${bookId}`);
+        const info = profileInfo.find((x) => x.name === event.target.value);
+        toast(`${event.target.value}：請先在 ComfyUI 換成這一組的模型（${(info && info.unet) || "沒有指定模型"}）`, "warn");
+        show();
+      } },
+      profileInfo.map((x) => h("option", { value: x.name, selected: x.name === panelsData.profile },
+        `${x.name}（${kindLabel(x.kind)}）${x.unet ? " · " + x.unet : ""}${x.name === panelsData.project_profile ? "（專案設定）" : ""}`)));
+    const presets = panelsData.presets || [];
+    if (renderPreset && !presets.includes(renderPreset)) renderPreset = "";
+    const presetSelect = h("select", { id: "comic_render_preset", title: "步數／cfg；清單跟著 profile 換",
+      onchange: (event) => { renderPreset = event.target.value === panelsData.default_preset ? "" : event.target.value; } },
+      presets.map((p) => h("option", { value: p, selected: p === (renderPreset || panelsData.default_preset) },
+        p === panelsData.default_preset ? `${p}（預設）` : p)));
     const pickable = rows.filter((row) => {
       const pickedFile = row.pick && typeof row.pick === "object" ? (row.pick.image || "") : (row.pick || "");
       return !pickedFile && (row.candidates || []).length > 0;
@@ -806,10 +1612,15 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
       },
     }, pickable.length ? `未選圖先選第 1 張（${pickable.length} 格）` : "未選圖先選第 1 張");
     wrap.append(h("div", { class: "card" }, h("h3", {}, `第 ${chapter} 章 · 出圖`),
+      h("div", { class: "small", style: "font-weight:600;margin-bottom:4px" }, "出圖設定（整章出圖、補這一頁、補這一格都用這一組）"),
+      h("div", { class: "row wrap", style: "align-items:flex-end;margin-bottom:6px" },
+        profileInfo.length ? h("label", { class: "small muted stack", style: "gap:2px" }, "出圖 profile（哪一組模型）", profileSelect) : null,
+        presets.length ? h("label", { class: "small muted stack", style: "gap:2px" }, "出圖預設（步數／cfg）", presetSelect) : null,
+        h("label", { class: "small muted stack", style: "gap:2px" }, "候選張數（留空＝專案設定）", candidateInput)),
+      profileInfo.length ? h("div", { class: "small muted", style: "margin-bottom:8px" }, "同一臺 ComfyUI 一次只掛一組模型；換 profile 請先在 ComfyUI 換模型。") : null,
       h("div", { class: "row wrap" },
         h("button", { class: "primary", onclick: () => runRender({}, "整章") }, "出圖（ComfyUI）"),
-        autoPickBtn,
-        h("label", { class: "small muted" }, "候選張數 ", candidateInput)),
+        autoPickBtn),
       h("div", { class: "small muted" }, "出完在下面每格挑一張；組版與下載在「頁面與輸出」分頁。")));
     if (!canCompile) {
       wrap.append(h("div", { class: "card muted" }, "這一章還沒有分鏡；先到「章節」分頁跑完四個文字階段。"));
@@ -1138,8 +1949,10 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
         canvas.append(h("div", { style: `position:absolute;left:${pct(panel.rect[0], size[0])};top:${pct(panel.rect[1], size[1])};`
           + "color:#8cf;font-size:11px;pointer-events:none" }, panel.id));
         for (const face of panel.faces || []) {
-          canvas.append(h("div", { title: "臉框（唯讀）",
-            style: boxStyle(face, "border:1px dashed rgba(120,255,170,.55);pointer-events:none") }));
+          const detected = panel.faces_source === "detected";       // V6a：偵測到的臉框畫實線
+          canvas.append(h("div", { title: detected ? "偵測到的臉框（唯讀）" : "臉框（唯讀）",
+            style: boxStyle(face, detected ? "border:2px solid rgba(90,170,255,.9);pointer-events:none"
+              : "border:1px dashed rgba(120,255,170,.55);pointer-events:none") }));
         }
         for (const sfx of panel.sfx || []) {
           const box = sfx.box;
@@ -1315,7 +2128,7 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
         h("button", { class: "primary", onclick: saveLetters }, "存檔並重組版"),
         h("button", { class: "sm ghost", onclick: () => { lettersState.dirty = false; show(); } }, "重新載入")),
       h("div", { class: "small muted" }, "改的是 letters/chNNN.json；存檔後會重組版，頁面圖才是新字。")));
-    wrap.append(h("div", { class: "card" }, canvas), list);
+    wrap.append(facesCard(), h("div", { class: "card" }, canvas), list);
     if (lastWarn.chapter === chapter && lastWarn.warnings.length) {
       const shown = lastWarn.warnings.slice(0, 30);
       wrap.append(h("div", { class: "card" }, h("h3", {}, `組版提醒（${lastWarn.warnings.length} 條）`),
@@ -1324,6 +2137,32 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
           ? h("div", { class: "small muted" }, `還有 ${lastWarn.warnings.length - shown.length} 條`) : ""));
     }
     return wrap;
+  }
+
+  /* V6a 臉框自動偵測（選用，照 t2c）：沒裝 onnxruntime 或沒有模型時只顯示原因。 */
+  function facesCard() {
+    const card = h("div", { class: "card row wrap", id: "comic_faces_card", style: "gap:8px;align-items:center" },
+      h("span", { class: "small muted" }, "臉框自動偵測：讀取中…"));
+    api(`${base}/${projectId}/chapter/${chapter}/faces`).then((info) => {
+      const run = async (body) => {
+        try {
+          const job = await api(`${base}/${projectId}/chapter/${chapter}/faces`, { body });
+          toast("開始偵測臉框", "ok");
+          if (typeof Panel !== "undefined" && Panel.attach) Panel.attach(job.id);
+        } catch (error) { failIt(error); }
+      };
+      card.replaceChildren(...[
+        h("strong", { class: "small" }, "臉框自動偵測"),
+        info.ready
+          ? h("span", { class: "small" }, info.total ? `已偵測 ${info.done}／${info.total} 張圖` : "這一章還沒有出圖")
+          : h("span", { class: "small muted", title: info.reason },
+            /pip install/.test(info.reason) ? "未啟用（沒裝 onnxruntime；滑鼠移到這裡看說明）" : "未啟用（還沒下載模型；滑鼠移到這裡看說明）"),
+        info.ready && info.total ? h("button", { class: "sm", onclick: () => run({ picks_only: true }) }, "偵測選定的圖") : null,
+        info.ready && info.total ? h("button", { class: "sm ghost", onclick: () => run({}) }, "偵測全部候選") : null,
+        info.done ? h("span", { class: "small muted" }, "（偵測到的臉框畫實線；嵌字會優先避開）") : null,
+      ].filter(Boolean));
+    }).catch(() => card.remove());
+    return card;
   }
 
   async function runJob(stages, force) {
@@ -1340,6 +2179,8 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
       const payload = { ...body };
       const candidates = Number(renderCandidates);
       if (!payload.more && Number.isInteger(candidates) && candidates > 0) payload.candidates = candidates;
+      if (renderProfile) payload.profile = renderProfile;   // 出圖設定（出圖、補頁、補格、加畫都帶）：空＝專案設定
+      if (renderPreset) payload.preset = renderPreset;
       const job = await api(`${base}/${projectId}/chapter/${chapter}/render`, { body: payload });
       toast(`已送 ComfyUI 出圖：${label || "整章"}`, "ok");
       if (typeof Panel !== "undefined" && Panel.attach) Panel.attach(job.id);

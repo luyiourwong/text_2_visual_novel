@@ -19,7 +19,7 @@ from PIL import Image
 
 from . import compose
 
-FORMATS = ("pdf", "cbz")
+FORMATS = ("pdf", "cbz", "zip")
 DEFAULT_QUALITY = 90               # PDF 內頁的 JPEG 品質；None 表示無損（Flate）
 DEFAULT_DPI = 254
 LANG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
@@ -228,6 +228,24 @@ def build_cbz(pages, out, meta=None):
     return _write(out, buffer.getvalue())
 
 
+def build_zip(pages, out):
+    """pages：[(頁碼, PNG 路徑)]（依閱讀順序）。純單頁 PNG 打包壓縮檔（不含 ComicInfo.xml）。回傳 Path。"""
+    if not pages:
+        raise ExportError("沒有任何頁面可以輸出")
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for number, path in pages:
+            try:
+                raw = Path(path).read_bytes()
+            except OSError as error:
+                raise ExportError("讀不了頁面圖 %s（%s）" % (Path(path).name, error))
+            info = zipfile.ZipInfo("p%03d.png" % int(number))
+            info.compress_type = zipfile.ZIP_STORED
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, raw)
+    return _write(out, buffer.getvalue())
+
+
 # ---- 整章／單頁 ---------------------------------------------------------------------
 
 def _write(out, data):
@@ -253,15 +271,17 @@ def out_path(project, chapter, fmt, page=None, out=None):
 
 
 def export_chapter(project, chapter, fmt, page=None, out=None, quality=DEFAULT_QUALITY, spread=True):
-    """整章（或只有 page）→ PDF 或 CBZ。回傳 (Path, 警告)。"""
+    """整章（或只有 page）→ PDF、CBZ 或純 PNG ZIP。回傳 (Path, 警告)。"""
     fmt = str(fmt or "").lower()
     if fmt not in FORMATS:
-        raise ExportError("格式要是 %s，目前是 %r" % (" 或 ".join(FORMATS), fmt))
+        raise ExportError("格式要是 %s，目前是 %r" % ("、".join(FORMATS), fmt))
     pages, warnings = chapter_pages(project, chapter, page)
     meta = default_meta(project, chapter, page)
     target = out_path(project, chapter, fmt, page, out)
     if fmt == "pdf":
         path = build_pdf([p for _, p in pages], target, meta, quality=quality, spread=spread)
+    elif fmt == "zip":
+        path = build_zip(pages, target)
     else:
         path = build_cbz(pages, target, meta)
     return path, warnings

@@ -226,9 +226,20 @@ def estimate_tokens(text, prov=None):
     return int(round(cjk * cjk_ratio(prov or {}) + other / 4.0))
 
 
+IMAGE_TOKENS = 1024     # 一張圖粗估幾 token（V6b 送的圖長邊 768 px，Qwen3-VL 約 600–800）
+
+
+def _content_tokens(content, prov):
+    if isinstance(content, str):
+        return estimate_tokens(content, prov)
+    if isinstance(content, list):          # 多段內容：圖不照 base64 的字數算
+        return sum(IMAGE_TOKENS if isinstance(p, dict) and p.get("type") == "image_url"
+                   else estimate_tokens(p.get("text") if isinstance(p, dict) else str(p), prov) for p in content)
+    return estimate_tokens(json.dumps(content, ensure_ascii=False), prov)
+
+
 def estimate_messages(messages, prov=None):
-    return sum(estimate_tokens(m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content"), ensure_ascii=False), prov) + 4
-               for m in messages)
+    return sum(_content_tokens(m.get("content"), prov) + 4 for m in messages)
 
 
 def context_left(prov, messages, max_tokens=None):
@@ -401,9 +412,232 @@ def _sleep(seconds, should_stop):
         time.sleep(min(POLL_SECONDS, max(0.0, end - time.monotonic())))
 
 
+GEMINI_SAFETY_OFF = (
+    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_CIVIC_INTEGRITY", "threshold": "BLOCK_NONE"},
+)
+_GEMINI_THINK_BUDGET = {"off": 0, "low": 1024, "medium": 4096, "high": 8192, "max": 16384}
+
+
+def _is_gemini(prov):
+    return str(prov.get("type") or "").strip().lower() == "gemini"
+
+
+def _gemini_headers(prov):
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
+    key = api_key(prov)
+    if key:
+        headers["x-goog-api-key"] = key
+    return headers
+
+
+_DATA_URL = re.compile(r"^data:([\w/+.-]+);base64,(.*)$", re.S)
+
+
+def _gemini_parts(content):
+    """[{"type": "text"}, {"type": "image_url", "image_url": {"url": "data:…"}}] → Gemini 的 parts。
+    只接受 data URL 的圖（Gemini 不會幫你下載網址）。"""
+    parts = []
+    for piece in content:
+        if not isinstance(piece, dict):
+            continue
+        if piece.get("type") == "text":
+            parts.append({"text": str(piece.get("text") or "")})
+        elif piece.get("type") == "image_url":
+            url = str((piece.get("image_url") or {}).get("url") or "")
+            match = _DATA_URL.match(url)
+            if not match:
+                raise LLMError("Gemini 只能送內嵌的圖（data URL），不能送網址：%s" % url[:60])
+            parts.append({"inline_data": {"mime_type": match.group(1), "data": match.group(2)}})
+    return parts or [{"text": ""}]
+
+
+def _gemini_build_body(prov, messages, json_mode=False, max_tokens=None, stage=None, temperature=None):
+    """將 OpenAI 格式 messages 轉為 Google Gemini 原生 generateContent 請求體。"""
+    sys_parts, contents = [], []
+    for m in messages or []:
+        role = (m.get("role") or "user").lower()
+        content = m.get("content") or ""
+        if isinstance(content, list):                 # OpenAI 的多段內容（文字＋圖，V6b 看圖校對用）
+            parts = _gemini_parts(content)
+        else:
+            parts = [{"text": content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)}]
+        if role == "system":
+            sys_parts += [p for p in parts if p.get("text", "").strip()]
+            continue
+        g_role = "model" if role == "assistant" else "user"
+        if contents and contents[-1]["role"] == g_role:
+            contents[-1]["parts"].extend(parts)
+        else:
+            contents.append({"role": g_role, "parts": parts})
+    if not contents:
+        contents = [{"role": "user", "parts": [{"text": ""}]}]
+
+    gen_cfg = {"maxOutputTokens": int(max_tokens or prov.get("max_output") or 8192)}
+    temp = temperature if temperature is not None else prov.get("temperature")
+    if temp not in (None, ""):
+        gen_cfg["temperature"] = float(temp)
+    if json_mode and prov.get("json_mode", True):
+        gen_cfg["responseMimeType"] = "application/json"
+
+    rcfg = prov.get("reasoning") or {}
+    if (rcfg.get("adapter") or "none") == "gemini_thinking" and stage:
+        effort = rcfg.get(stage) or "off"
+        budget = _GEMINI_THINK_BUDGET.get(effort, 0)
+        tcfg = {"thinkingBudget": budget}
+        if budget > 0:
+            tcfg["includeThoughts"] = True
+        gen_cfg["thinkingConfig"] = tcfg
+
+    body = {"contents": contents, "generationConfig": gen_cfg}
+    if sys_parts:
+        body["systemInstruction"] = {"parts": sys_parts}
+    if prov.get("safety_relax", True):
+        body["safetySettings"] = list(GEMINI_SAFETY_OFF)
+
+    extra = prov.get("extra")
+    if isinstance(extra, dict):
+        for ek, ev in extra.items():
+            if ek == "generationConfig" and isinstance(ev, dict):
+                body["generationConfig"].update(ev)
+            else:
+                body[ek] = ev
+    return body
+
+
+def _gemini_usage(um):
+    if not isinstance(um, dict):
+        return {}
+    out = {}
+    if um.get("promptTokenCount") is not None:
+        out["prompt_tokens"] = int(um["promptTokenCount"])
+    if um.get("candidatesTokenCount") is not None:
+        out["completion_tokens"] = int(um["candidatesTokenCount"])
+    if um.get("totalTokenCount") is not None:
+        out["total_tokens"] = int(um["totalTokenCount"])
+    return out
+
+
+def _gemini_once(prov, body, on_delta, on_thinking, should_stop, timeout):
+    """串流呼叫 Google Gemini 原生 streamGenerateContent?alt=sse，支援 0.2 秒內取消。"""
+    model = str(prov.get("model") or "gemini-2.5-flash").strip()
+    if model.startswith("models/"):
+        model = model[7:]
+    url = _endpoint(prov, "/models/%s:streamGenerateContent?alt=sse" % urllib.parse.quote(model, safe=""))
+    req = urllib.request.Request(
+        url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers=_gemini_headers(prov), method="POST",
+    )
+    events = queue.Queue()
+    holder = {"resp": None, "dead": False}
+
+    def reader():
+        try:
+            resp = _opener(url).open(req, timeout=timeout)
+            holder["resp"] = resp
+            if holder["dead"]:
+                _kill(holder)
+                return
+            ctype = resp.headers.get("Content-Type", "")
+            if "text/event-stream" not in ctype:
+                events.put(("json", resp.read().decode("utf-8", "replace")))
+            else:
+                for raw in resp:
+                    if holder["dead"]:
+                        break
+                    events.put(("line", raw))
+            events.put(("eof", None))
+        except urllib.error.HTTPError as err:
+            events.put(("err", _http_error(err)))
+        except (urllib.error.URLError, socket.timeout, ConnectionError, OSError) as err:
+            if not holder["dead"]:
+                events.put(("err", LLMError("連不上 %s：%s" % (url, getattr(err, "reason", err)), retryable=True)))
+        except Exception as err:
+            if not holder["dead"]:
+                events.put(("err", LLMError("讀取 Gemini 回應失敗：%s" % err)))
+
+    threading.Thread(target=reader, daemon=True).start()
+    parts, thinking, usage = [], [], {}
+    finish = ""
+
+    def _consume(ev):
+        nonlocal usage, finish
+        if not isinstance(ev, dict):
+            return
+        if ev.get("error"):
+            err = ev["error"]
+            msg = err.get("message") if isinstance(err, dict) else str(err)
+            raise LLMError("Gemini 回報錯誤：%s" % str(msg)[:400])
+        if ev.get("usageMetadata"):
+            usage = _gemini_usage(ev["usageMetadata"])
+        fb = ev.get("promptFeedback") or {}
+        if fb.get("blockReason"):
+            raise LLMError("Gemini 安全過濾攔截了輸入（%s）" % fb["blockReason"])
+        for cand in ev.get("candidates") or []:
+            content = cand.get("content") or {}
+            for part in content.get("parts") or []:
+                txt = part.get("text")
+                if not txt:
+                    continue
+                if part.get("thought"):
+                    thinking.append(txt)
+                    if on_thinking:
+                        on_thinking(txt)
+                else:
+                    parts.append(txt)
+                    if on_delta:
+                        on_delta(txt)
+            if cand.get("finishReason"):
+                finish = str(cand["finishReason"])
+
+    try:
+        while True:
+            if should_stop and should_stop():
+                raise Cancelled()
+            try:
+                kind, value = events.get(timeout=POLL_SECONDS)
+            except queue.Empty:
+                continue
+            if kind == "eof":
+                break
+            if kind == "err":
+                raise value
+            if kind == "json":
+                try:
+                    raw_json = json.loads(value)
+                except ValueError as err:
+                    raise LLMError("Gemini 回傳的不是 JSON：%s" % err)
+                for ev in (raw_json if isinstance(raw_json, list) else [raw_json]):
+                    _consume(ev)
+                break
+            line = value.decode("utf-8", "replace").strip()
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
+            try:
+                ev = json.loads(payload)
+            except ValueError:
+                continue
+            _consume(ev)
+        if finish in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII") and not parts:
+            raise LLMError("Gemini 安全過濾中止了輸出（finishReason: %s）" % finish)
+        if not finish and not parts:
+            raise LLMError("串流中斷：Gemini 沒有回傳任何內容", retryable=True)
+        norm_finish = {"STOP": "stop", "MAX_TOKENS": "length"}.get(finish, finish.lower()) if finish else ""
+        return Reply("".join(parts), usage, norm_finish, "".join(thinking))
+    finally:
+        holder["dead"] = True
+        _kill(holder)
+
+
 def chat(prov, messages, json_mode=False, max_tokens=None, stage=None, temperature=None,
          on_delta=None, on_thinking=None, should_stop=None, timeout=300, retries=3, backoff=2.0, on_retry=None):
-    """串流呼叫 /chat/completions，回傳 `Reply`。
+    """串流呼叫 LLM（OpenAI 相容 /chat/completions 或 Google Gemini 原生 streamGenerateContent），回傳 `Reply`。
 
     on_delta(text)：正文片段；on_thinking(text)：推理過程片段。
     retries：失敗後最多再試幾次（429、5xx、連線失敗、尚未收到任何字就斷線）；等待 backoff×2^n 秒（最多 30），
@@ -411,11 +645,14 @@ def chat(prov, messages, json_mode=False, max_tokens=None, stage=None, temperatu
     timeout：單次讀取等多久沒有資料就算失敗（本機模型處理很長的提示詞時可以調大）。
     """
     _check_key(prov)
-    body = build_body(prov, messages, json_mode, max_tokens, stage, temperature)
+    gemini = _is_gemini(prov)
+    body = (_gemini_build_body(prov, messages, json_mode, max_tokens, stage, temperature)
+            if gemini else build_body(prov, messages, json_mode, max_tokens, stage, temperature))
     attempt = 0
     while True:
         try:
-            reply = _once(prov, body, on_delta, on_thinking, should_stop, timeout)
+            reply = (_gemini_once(prov, body, on_delta, on_thinking, should_stop, timeout)
+                     if gemini else _once(prov, body, on_delta, on_thinking, should_stop, timeout))
             reply.attempts = attempt + 1
             return reply
         except LLMError as err:
@@ -430,7 +667,9 @@ def chat(prov, messages, json_mode=False, max_tokens=None, stage=None, temperatu
 
 def list_models(prov, timeout=15):
     _check_key(prov)
-    req = urllib.request.Request(_endpoint(prov, "/models"), headers=_headers(prov))
+    gemini = _is_gemini(prov)
+    req = urllib.request.Request(_endpoint(prov, "/models"),
+                                 headers=_gemini_headers(prov) if gemini else _headers(prov))
     try:
         with _opener(req.full_url).open(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -438,6 +677,20 @@ def list_models(prov, timeout=15):
         raise _http_error(err)
     except (urllib.error.URLError, socket.timeout, ConnectionError, ValueError) as err:
         raise LLMError("連不上 %s：%s" % (req.full_url, getattr(err, "reason", err)))
+    if gemini:
+        out = []
+        for m in (data.get("models") or [] if isinstance(data, dict) else []):
+            if not isinstance(m, dict):
+                continue
+            methods = m.get("supportedGenerationMethods")
+            if methods and "generateContent" not in methods:
+                continue
+            mid = str(m.get("name") or m.get("id") or "").strip()
+            if mid.startswith("models/"):
+                mid = mid[7:]
+            if mid:
+                out.append(mid)
+        return out
     items = data.get("data") or data.get("models") or [] if isinstance(data, dict) else []
     return [m.get("id") or m.get("name") or m.get("model") for m in items if isinstance(m, dict) and (m.get("id") or m.get("name") or m.get("model"))]
 

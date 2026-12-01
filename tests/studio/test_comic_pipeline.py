@@ -475,6 +475,103 @@ def test_render_endpoint_forwards_subset(tmp_path, monkeypatch):
     assert seen["chapters"] == [1]
     assert seen["page"] == 1 and seen["panel"] == "p001_k2" and seen["candidates"] == 3
 
+def test_render_endpoint_forwards_profile_and_preset(tmp_path, monkeypatch):
+    """出圖分頁可選 profile 與出圖預設：出圖、補頁、補格、加畫都會帶到任務；不存在的 profile 回 400。"""
+    from fastapi.testclient import TestClient
+
+    from t2vn.server import create_app
+    from tests.studio.test_studio import imported, wait_job
+
+    config, studio = imported(tmp_path)
+    prepare_project(config, studio.work("demo"))
+    seen = []
+
+    def fake_job(fe, book_id, project_id, chapters, **kwargs):
+        seen.append(kwargs)
+        return {"text": "ok"}
+
+    monkeypatch.setattr(comic, "comic_render_job", fake_job)
+    http = TestClient(create_app(config), base_url="http://127.0.0.1:7866")
+    for body in ({}, {"page": 1}, {"panel": "p001_k2", "page": 1}, {"panel": "p001_k2", "more": 1}):
+        started = http.post("/api/books/demo/comic/ch001/chapter/1/render",
+                            json=dict(body, profile="anima", preset="draft", candidates=2)).json()
+        wait_job(http, started["id"])
+    assert [kw["profile"] for kw in seen] == ["anima"] * 4
+    assert [kw["preset"] for kw in seen] == ["draft"] * 4
+    bad = http.post("/api/books/demo/comic/ch001/chapter/1/render", json={"profile": "nope"})
+    assert bad.status_code == 400 and "nope" in bad.text
+
+
+def test_panels_endpoint_lists_profiles_and_presets(tmp_path):
+    """出圖分頁的下拉：profiles（含 kind）、這個專案的預設 profile、這一組的 presets；?profile= 換成那一組的。"""
+    from fastapi.testclient import TestClient
+
+    from t2vn.server import create_app
+    from tests.studio.test_studio import imported
+
+    config, studio = imported(tmp_path)
+    root = prepare_project(config, studio.work("demo"))
+    render_project(config, root, json.loads((FIX / "replies.json").read_text(encoding="utf-8")), candidates=1)
+    http = TestClient(create_app(config), base_url="http://127.0.0.1:7866")
+    data = http.get("/api/books/demo/comic/ch001/chapter/1/panels").json()
+    names = [row["name"] for row in data["profiles"]]
+    assert "moss" in names and "anima" in names
+    assert {row["name"]: row["kind"] for row in data["profiles"]}["anima"] == "anima"
+    assert data["profile"] == data["project_profile"] and data["presets"] and "panels" in data
+    assert 1 <= data["candidates"] <= 12                  # 候選張數欄位的提示值（project.yaml）
+    other = http.get("/api/books/demo/comic/ch001/chapter/1/panels", params={"profile": "anima"}).json()
+    assert other["profile"] == "anima" and other["project_profile"] == data["project_profile"]
+    assert http.get("/api/books/demo/comic/ch001/chapter/1/panels", params={"profile": "nope"}).status_code == 400
+
+
+def test_render_with_profile_names_files_and_more_skips_used_seeds(pipeline, monkeypatch):
+    """換 profile 出圖：檔名帶 __<profile>；同一組 profile 加畫時挑沒畫過的 seed（不會整批略過）。"""
+    config, root, replies = pipeline
+    render_project(config, root, replies, candidates=1)
+    # 挑一組「不是預設」的 profile：預設那組的檔名不帶後綴（各人的 config.yaml 預設可能是 moss 或 anima）
+    options = comic.render_options("demo", "ch001", config=config)
+    default = options["project_profile"]
+    other = next(row["name"] for row in options["profiles"] if row["name"] != default)
+    fake_comfy(monkeypatch)
+    out = comic.render_chapter("demo", "ch001", 1, panel="p001_k1", profile=other, config=config)
+    assert out["written"] and all(name.endswith("__%s.png" % other) for name in out["written"]), out["written"]
+    more = comic.render_more("demo", "ch001", 1, panel="p001_k1", more=1, profile=other, config=config)
+    assert len(more["written"]) == 1 and more["written"][0].endswith("__%s.png" % other)
+    assert more["written"][0] not in out["written"]
+
+
+def test_layouts_endpoints_save_show_in_storyboard_and_delete(tmp_path):
+    """分鏡版型（t2c 1.19.0）：檢查不寫檔 → 存檔建立 layouts/custom.json → 分鏡的模板清單標得出專案自訂 → 刪除。"""
+    from fastapi.testclient import TestClient
+
+    from t2vn.server import create_app
+    from tests.studio.test_studio import imported
+
+    config, studio = imported(tmp_path)
+    root = prepare_project(config, studio.work("demo"))
+    render_project(config, root, json.loads((FIX / "replies.json").read_text(encoding="utf-8")), candidates=1)
+    http = TestClient(create_app(config), base_url="http://127.0.0.1:7866")
+    url = "/api/books/demo/comic/ch001/layouts"
+    mine = {"my3r": {"name": "右大格配左二", "panels": [[0.4, 0, 1, 1], [0, 0, 0.4, 0.5], [0, 0.5, 0.4, 1]]}}
+
+    lib = http.get(url).json()
+    assert lib["templates"] and all(t["source"] == "builtin" for t in lib["templates"])
+    checked = http.post(url + "/check", json={"text": json.dumps(mine)}).json()
+    assert [t["key"] for t in checked["templates"]] == ["my3r"] and not (root / "layouts" / "custom.json").exists()
+    assert http.post(url + "/check", json={"text": "{oops"}).status_code == 400
+
+    saved = http.post(url + "/save", json={"text": json.dumps(mine)}).json()
+    assert saved["added"] == ["my3r"] and (root / "layouts" / "custom.json").is_file()
+    assert any(t["key"] == "my3r" and t["source"] == "project" for t in saved["library"]["templates"])
+    board = http.get("/api/books/demo/comic/ch001/chapter/1/storyboard").json()
+    assert "my3r" in board["templates"] and board["custom_templates"] == ["my3r"]
+    assert http.post(url + "/save", json={"text": json.dumps({"5a": mine["my3r"]})}).status_code == 400   # 內建同名要明說
+
+    gone = http.post(url + "/delete", json={"keys": ["my3r"]}).json()
+    assert gone["removed_file"] and not (root / "layouts" / "custom.json").exists()
+    assert http.post(url + "/delete", json={"keys": ["5a"]}).status_code == 400
+
+
 # ---------------------------------------------------------------- 組版與 PDF（I4-E 的驗收）
 
 
@@ -1014,3 +1111,57 @@ def test_render_endpoint_add_one_end_to_end(pipeline, monkeypatch):
     assert job["status"] == "done", job
     folder = root / "renders" / "ch001"
     assert len(list(folder.glob("*.png"))) == 1
+
+
+def test_faces_detection_status_job_and_lettering(tmp_path, monkeypatch):
+    """V6a 臉框自動偵測（t2c 1.20.0，選用）：沒裝就說原因、擋住任務；有偵測器時寫 build/qa，嵌字改用偵測到的臉框。"""
+    from fastapi.testclient import TestClient
+    from PIL import Image
+
+    from t2vn.server import create_app
+    from tests.studio.test_studio import imported
+    from vendor.t2c import qa as t2c_qa
+    from vendor.t2c.extra import face_detect
+
+    config, studio = imported(tmp_path)
+    root = prepare_project(config, studio.work("demo"))
+    render_project(config, root, json.loads((FIX / "replies.json").read_text(encoding="utf-8")), candidates=1)
+    folder = root / "renders" / "ch001"
+    folder.mkdir(parents=True, exist_ok=True)
+    for i in range(3):
+        Image.new("RGB", (64, 64), (200, 200, 200)).save(folder / ("p001_k%d_s%d.png" % (i + 1, i)))
+    http = TestClient(create_app(config), base_url="http://127.0.0.1:7866")
+    url = "/api/books/demo/comic/ch001/chapter/1/faces"
+
+    monkeypatch.setattr(face_detect, "available", lambda: False)
+    off = http.get(url).json()
+    assert off["ready"] is False and "onnxruntime" in off["reason"] and off["total"] == 3
+    assert http.post(url, json={}).status_code == 400
+
+    class Fake:
+        name = "fake_face"
+
+        def detect(self, path):
+            return [{"box": [0.4, 0.1, 0.6, 0.3], "score": 0.9}]
+
+    class Fe:
+        stop_requested = False
+
+        def set(self, **kw):
+            pass
+
+    monkeypatch.setattr(comic, "_face_tools", lambda *a, **k: ({"model": Path("x"), "threshold": 0.3, "iou": 0.7}, ""))
+    monkeypatch.setattr(face_detect, "FaceDetector", lambda *a, **k: Fake())
+    out = comic.comic_faces_job(Fe(), "demo", "ch001", 1, config=config)
+    assert out["done"] == 3 and out["faces"] == 3 and (root / "build" / "qa" / "ch001.json").is_file()
+    on = http.get(url).json()
+    assert on["ready"] is True and on["done"] == 3 and on["model"] == "fake_face"
+    data = t2c_qa.load(comic.open_project("demo", "ch001", config), 1)
+    assert t2c_qa.faces_for(data, folder / "p001_k1_s0.png") == [[0.4, 0.1, 0.6, 0.3]]
+
+
+def test_lettering_ui_shows_faces_card():
+    js = (Path(__file__).resolve().parents[2] / "ui" / "page_comic.js").read_text(encoding="utf-8")
+    assert "facesCard()" in js and "/faces`" in js and "faces_source" in js
+    sync = (Path(__file__).resolve().parents[2] / "tools" / "sync_t2c.py").read_text(encoding="utf-8")
+    assert '"extra/face_detect.py"' in sync

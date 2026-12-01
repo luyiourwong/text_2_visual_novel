@@ -231,3 +231,46 @@ def test_project_style_and_loras_override_and_inject(env):
     assert cleared["project"]["comfy_profile"] == ""
     assert cleared["project"]["style"] == ""
     assert cleared["project"]["meta"] == []
+
+
+def test_chapter_artifacts_returns_all_stage_outputs(env):
+    config, _ = env
+    comic.create_project("demo", "ch001", "大夜班", config=config)
+    comic.write_source("demo", "ch001", 1, config=config)
+
+    # 寫入 scenes / plan / script / storyboard 測試 artifacts 讀取
+    proj = comic.open_project("demo", "ch001", config)
+    proj.scenes_path(1).parent.mkdir(parents=True, exist_ok=True)
+    proj.scenes_path(1).write_text(json.dumps({"scenes": [{"title": "深夜便利商店", "lines": []}]}, ensure_ascii=False), encoding="utf-8")
+    proj.plan_path(1).parent.mkdir(parents=True, exist_ok=True)
+    proj.plan_path(1).write_text(json.dumps({"version": 1, "chapter": 1, "title": "大夜班", "summary": "測試", "pages": [{"page": 1, "template": "2h", "purpose": "開場", "panels": [{"slot": 1, "beat": "冷氣聲"}, {"slot": 2, "beat": "走吧"}]}]}, ensure_ascii=False), encoding="utf-8")
+    proj.script_path(1).parent.mkdir(parents=True, exist_ok=True)
+    proj.script_path(1).write_text("# 第 1 章　大夜班\n\n## 第 1 頁（模板：2h）\n\n### 第 1 格\n- 旁白：凌晨兩點。\n", encoding="utf-8")
+    proj.storyboard_path(1).parent.mkdir(parents=True, exist_ok=True)
+    proj.storyboard_path(1).write_text(json.dumps(STORYBOARD, ensure_ascii=False), encoding="utf-8")
+
+    art = comic.chapter_artifacts("demo", "ch001", 1, config)
+    assert art["chapter"] == 1
+    assert art["source"]["exists"] is True
+    assert "凌晨兩點" in art["source"]["text"]
+    assert art["annotate"]["exists"] is True
+    assert art["annotate"]["scenes"]["scenes"][0]["title"] == "深夜便利商店"
+    assert art["plan"]["exists"] is True
+    assert len(art["plan"]["plan"]["pages"]) == 1
+    assert art["script"]["exists"] is True
+    assert "凌晨兩點" in art["script"]["text"]
+    assert art["storyboard"]["exists"] is True
+    assert art["storyboard"]["pages"] == 1
+    assert art["storyboard"]["panels"] == 2
+
+    # 分鏡讀取應附帶可用版型清單，並支援 save_storyboard 改版型與回憶黑底
+    sb_payload = comic.storyboard("demo", "ch001", 1, config)
+    assert "4a" in sb_payload["templates"] and "4ab" in sb_payload["templates"]
+    edited = json.loads(json.dumps(STORYBOARD))
+    edited["pages"][0]["template"] = "2hb"
+    edited["pages"][0]["bg"] = "black"
+    saved = comic.save_storyboard("demo", "ch001", 1, edited, config)
+    assert saved["chapter"] == 1
+    reloaded = comic.storyboard("demo", "ch001", 1, config)["storyboard"]["storyboard"]
+    assert reloaded["pages"][0]["template"] == "2hb"
+    assert reloaded["pages"][0]["bg"] == "black"

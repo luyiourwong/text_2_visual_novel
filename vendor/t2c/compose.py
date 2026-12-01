@@ -121,10 +121,10 @@ def crop_box(src_size, size, focus=(0.5, 0.5), zoom=1.0):
         raise ComposeError("格子尺寸不合理：%r" % (size,))
     src_w, src_h = src_size
     scale = max(w / src_w, h / src_h) * float(zoom)      # 原圖 → 格子的縮放倍率
-    crop_w, crop_h = w / scale, h / scale                 # 在原圖上要取的範圍
-    left = min(max(focus[0] * src_w - crop_w / 2.0, 0.0), src_w - crop_w)
-    top = min(max(focus[1] * src_h - crop_h / 2.0, 0.0), src_h - crop_h)
-    return (left, top, left + crop_w, top + crop_h)
+    crop_w, crop_h = min(w / scale, float(src_w)), min(h / scale, float(src_h))
+    left = min(max(focus[0] * src_w - crop_w / 2.0, 0.0), max(0.0, src_w - crop_w))
+    top = min(max(focus[1] * src_h - crop_h / 2.0, 0.0), max(0.0, src_h - crop_h))
+    return (left, top, min(left + crop_w, float(src_w)), min(top + crop_h, float(src_h)))
 
 
 def crop_window(src_size, size, focus=(0.5, 0.5), zoom=1.0):
@@ -182,6 +182,16 @@ def page_panels(project, chapter, page, pages_data, picks):
         try:
             if shapes[slot - 1] is None:
                 rect = layout.panel_rect_px(cfg, box)
+                if panel.get("border") is False:
+                    # 無框出血格（bleed）：貼著頁面內框的外緣延伸至整頁紙邊
+                    pw, ph = layout.page_size(cfg)
+                    x0, y0, x1, y1 = box
+                    rect = (
+                        0 if x0 <= 0 else rect[0],
+                        0 if y0 <= 0 else rect[1],
+                        pw if x1 >= 1 else rect[2],
+                        ph if y1 >= 1 else rect[3],
+                    )
             else:                                        # 斜格（V3）：rect 是扣掉白邊後多邊形的外接矩形
                 poly, rect = layout.panel_poly_px(cfg, box, shapes[slot - 1])
         except layout.LayoutError as error:
@@ -223,6 +233,16 @@ def auto_gray(project):
     return output.get("gray") is True
 
 
+def auto_finish(project):
+    """從 project.yaml 讀組版後處理設定（網點／限定色碼表）；沒寫或格式無效就回傳 off。"""
+    from . import finish as finish_mod
+    raw = project.config.get("finish") if isinstance(project.config, dict) else None
+    try:
+        return finish_mod.normalize_finish(raw)
+    except ValueError:
+        return finish_mod.default_finish()
+
+
 SUPERSAMPLE = 4             # 斜格遮罩先放大畫再縮小：斜邊才不會有鋸齒
 
 
@@ -234,14 +254,20 @@ def polygon_mask(size, points, ss=SUPERSAMPLE):
     return big.resize((w, h), Image.BOX)              # BOX＝每個像素的覆蓋率；LANCZOS 會在邊緣外振鈴
 
 
-def compose_page(project, chapter, page, pages_data, picks, gray=None, numbers=False):
+def compose_page(project, chapter, page, pages_data, picks, gray=None, numbers=False, finish=None):
     """組一頁（不含嵌字）。page 是分鏡裡的一頁。回傳 (PIL.Image, warnings)。"""
+    from . import finish as finish_mod
     infos, warnings = page_panels(project, chapter, page, pages_data, picks)
     cfg = pages_data["page"]
     width, height = layout.page_size(cfg)
-    gray = auto_gray(project) if gray is None else bool(gray)
+    fin = auto_finish(project) if finish is None else finish_mod.normalize_finish(finish)
+    use_finish = fin["mode"] in ("screentone", "palette") and float(fin.get("blend", 1.0)) > 0.0
+    gray = False if use_finish else (auto_gray(project) if gray is None else bool(gray))
     mode, white, black = ("L", 255, 0) if gray else ("RGB", (255, 255, 255), (0, 0, 0))
-    canvas = Image.new(mode, (width, height), white)
+    dark_bg = str(page.get("bg") or "").strip().lower() == "black"
+    bg_color = black if dark_bg else white
+    frame_color = white if dark_bg else black
+    canvas = Image.new(mode, (width, height), bg_color)
     draw = ImageDraw.Draw(canvas)
     frame = int(cfg.get("frame_px", 0))
 
@@ -255,20 +281,29 @@ def compose_page(project, chapter, page, pages_data, picks, gray=None, numbers=F
                 with Image.open(source) as img:
                     img.load()
                     tile = crop_cover(img.convert("L" if gray else "RGB"), size, info["focus"], info["zoom"])
+                    if use_finish:
+                        tile = finish_mod.apply_finish(tile, fin)
+                    if info["panel"].get("effect"):
+                        from . import effects as effects_mod
+                        try:
+                            tile = effects_mod.apply_effect(tile, info["panel"].get("effect"), seed=info["id"])
+                        except ValueError as err:
+                            warnings.append("%s：效果線設定無效已略過（%s）" % (where, err))
             except OSError as error:
                 raise ComposeError("%s：讀不了圖 %s（%s）" % (where, source.name, error))
+        draw_frame = frame > 0 and info["panel"].get("border") is not False
         if info.get("poly") is None:
             canvas.paste(tile, (rect[0], rect[1]))
-            if frame > 0:
-                draw.rectangle((rect[0], rect[1], rect[2] - 1, rect[3] - 1), outline=black, width=frame)
+            if draw_frame:
+                draw.rectangle((rect[0], rect[1], rect[2] - 1, rect[3] - 1), outline=frame_color, width=frame)
         else:                                            # 斜格（V3）：矩形的圖用多邊形遮罩貼上，框線是一圈內縮的環
             local = [(x - rect[0], y - rect[1]) for x, y in info["poly"]]
             outer = polygon_mask(size, local)
             canvas.paste(tile, (rect[0], rect[1]), outer)
-            if frame > 0:
+            if draw_frame:
                 inner = polygon_mask(size, layout.inset_polygon(local, [frame] * len(local)))
                 ring = ImageChops.subtract(outer, inner)
-                canvas.paste(Image.new(mode, size, black), (rect[0], rect[1]), ring)
+                canvas.paste(Image.new(mode, size, frame_color), (rect[0], rect[1]), ring)
         if numbers:
             _label(draw, rect, str(slot), 0, max(36, size[1] // 10 if size[1] < 600 else 60))
         if source is None:
@@ -294,13 +329,13 @@ def _lettering(lettering):
 
 
 def render_page(project, chapter, page, pages_data=None, picks=None, gray=None, numbers=False, lettering=None,
-                letters=None, guides=False, art=None):
+                letters=None, guides=False, art=None, finish=None):
     """一頁：組版（＋嵌字）。回傳 (PIL.Image, plan 或 None, warnings)。
     art 是已經組好的頁面（介面拖曳預覽時重用，避免每次重新裁圖）；會複製一份，不會改到它。"""
     pages_data = pages_data or project.pages()
     picks = load_picks(project, chapter) if picks is None else picks
     if art is None:
-        canvas, warnings = compose_page(project, chapter, page, pages_data, picks, gray=gray, numbers=numbers)
+        canvas, warnings = compose_page(project, chapter, page, pages_data, picks, gray=gray, numbers=numbers, finish=finish)
     else:
         canvas, warnings = art.copy(), []
     plan = None
@@ -322,7 +357,7 @@ def save_page(canvas, path, pages_data):
 
 
 def compose_chapter(project, chapter, storyboard, pages_data=None, only_page=None, picks=None, gray=None,
-                    numbers=False, out_dir=None, lettering=None, letters=None, guides=False):
+                    numbers=False, out_dir=None, lettering=None, letters=None, guides=False, finish=None):
     """整章（或 only_page）→ pages/chNNN/pNNN.png。回傳 [(頁碼, 路徑)]、警告清單。
 
     lettering 是 letter.Settings（或 config.json 的 lettering dict）時，組版後接著嵌字（t2c/letter.py）；
@@ -345,7 +380,7 @@ def compose_chapter(project, chapter, storyboard, pages_data=None, only_page=Non
         if only_page is not None and int(page["page"]) != int(only_page):
             continue
         canvas, _, warns = render_page(project, chapter, page, pages_data, picks, gray=gray, numbers=numbers,
-                                       lettering=lettering, letters=letters, guides=guides)
+                                       lettering=lettering, letters=letters, guides=guides, finish=finish)
         warnings += warns
         written.append((int(page["page"]), save_page(canvas, out / ("p%03d.png" % int(page["page"])), pages_data)))
     if only_page is not None and not written:

@@ -151,7 +151,12 @@ FE.PAGES["book/:id/bible"] = async (ctx) => {
       fallbackNote);
   };
 
-  ctx.view(h("h1", {}, "地點與設定集"),
+  ctx.view(
+    h("div", { class: "row wrap", style: "align-items:center;gap:8px;margin-bottom:8px" },
+      h("h1", { style: "margin:0" }, "地點與設定集"),
+      h("span", { class: "grow" }),
+      h("a", { class: "btn sm ghost", href: `#/book/${encodeURIComponent(bookId)}/assets` }, "去 VN 素材 →"),
+      h("a", { class: "btn sm ghost", href: `#/book/${encodeURIComponent(bookId)}/comic?tab=render` }, "去漫畫出圖 →")),
     worldContextCard(),
     syncBar(),
     ...SECTIONS.map(([kind, title, hint]) => sectionCard(kind, title, hint)));

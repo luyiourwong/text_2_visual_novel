@@ -248,13 +248,175 @@ def set_style_preset(project, name):
     return {"path": str(path), "preset": preset, "dropped": dropped}
 
 
+def set_finish(project, raw_finish):
+    """寫入或移除 project.yaml 的 finish（組版後處理：網點／限定色表）；mode == 'off' 時移除。"""
+    import yaml
+    from . import finish as finish_mod
+
+    root = Path(getattr(project, "root", project)).resolve()
+    path = root / "project.yaml"
+    if not path.is_file():
+        raise WorkspaceError("「%s」不是漫畫專案資料夾（找不到 project.yaml）" % root)
+    try:
+        spec = finish_mod.normalize_finish(raw_finish)
+    except ValueError as error:
+        raise WorkspaceError(str(error)) from error
+    lines = path.read_text(encoding="utf-8").splitlines()
+    out, i = [], 0
+    while i < len(lines):
+        if re.match(r"^finish\s*:", lines[i]):
+            i += 1
+            while i < len(lines) and (not lines[i].strip() or lines[i][:1] in (" ", "\t")):
+                if not lines[i].strip():
+                    break
+                i += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    if spec["mode"] != "off":
+        block = yaml.safe_dump({"finish": spec}, allow_unicode=True, sort_keys=False).rstrip()
+        if out and out[-1].strip():
+            out.append("")
+        out.extend(block.splitlines())
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8", newline="\n")
+    tmp.replace(path)
+    return {"path": str(path), "finish": spec}
+
+
+def _replace_yaml_keys(project, drop_keys, append_data=None):
+    """移除 project.yaml 指定的頂層鍵區塊並附加新的 YAML 區塊（保留其他註解與順序）。"""
+    import yaml
+
+    root = Path(getattr(project, "root", project)).resolve()
+    path = root / "project.yaml"
+    if not path.is_file():
+        raise WorkspaceError("「%s」不是漫畫專案資料夾（找不到 project.yaml）" % root)
+    key_pat = re.compile(r"^(?:%s)\s*:" % "|".join(re.escape(k) for k in drop_keys))
+    lines = path.read_text(encoding="utf-8").splitlines()
+    out, i = [], 0
+    while i < len(lines):
+        if key_pat.match(lines[i]):
+            i += 1
+            while i < len(lines) and (not lines[i].strip() or lines[i][:1] in (" ", "\t", "-")):
+                if not lines[i].strip():
+                    break
+                i += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    if append_data:
+        block = yaml.safe_dump(append_data, allow_unicode=True, sort_keys=False).rstrip()
+        if out and out[-1].strip():
+            out.append("")
+        out.extend(block.splitlines())
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8", newline="\n")
+    tmp.replace(path)
+    return path
+
+
+def set_project_loras(project, raw_loras, lora_mode="append"):
+    """寫入或移除 project.yaml 的 loras 與 lora_mode（append／replace）。"""
+    mode = str(lora_mode or "append").strip().lower()
+    if mode not in ("append", "replace"):
+        raise WorkspaceError("lora_mode 只能是 append 或 replace：%r" % lora_mode)
+    cleaned = []
+    if raw_loras:
+        if not isinstance(raw_loras, list):
+            raise WorkspaceError("loras 要是一串物件（[{name, strength, on}]）")
+        for i, item in enumerate(raw_loras, 1):
+            if not isinstance(item, dict):
+                raise WorkspaceError("loras 第 %d 項要是物件" % i)
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            try:
+                strength = float(item.get("strength", 1.0))
+            except (TypeError, ValueError):
+                raise WorkspaceError("loras 第 %d 項的 strength 要是數字" % i)
+            cleaned.append({"name": name, "strength": round(strength, 3), "on": bool(item.get("on", True))})
+    extra = {}
+    if cleaned:
+        extra["loras"] = cleaned
+    if cleaned or mode == "replace":
+        extra["lora_mode"] = mode
+    path = _replace_yaml_keys(project, ("loras", "lora_mode"), extra or None)
+    return {"path": str(path), "loras": cleaned, "lora_mode": mode}
+
+
+_LETTERING_FONT_KEYS = ("dialogue_font", "shout_font", "narration_font", "sfx_font")
+
+
+def set_lettering(project, raw_lettering):
+    """寫入或移除 project.yaml 的 lettering（直排、字級、四種字型）。"""
+    if raw_lettering is None:
+        raw_lettering = {}
+    if not isinstance(raw_lettering, dict):
+        raise WorkspaceError("lettering 要是物件")
+    out = {}
+    if "vertical" in raw_lettering:
+        out["vertical"] = bool(raw_lettering["vertical"])
+    for key in ("dialogue_pt", "narration_pt"):
+        if key in raw_lettering and raw_lettering[key] not in (None, ""):
+            try:
+                val = float(raw_lettering[key])
+            except (TypeError, ValueError):
+                raise WorkspaceError("lettering.%s 要是數字" % key)
+            if not (4.0 <= val <= 30.0):
+                raise WorkspaceError("lettering.%s 需在 4–30 之間" % key)
+            out[key] = round(val, 2)
+    for key in _LETTERING_FONT_KEYS:
+        val = str(raw_lettering.get(key) or "").strip()
+        if val:
+            out[key] = val
+    path = _replace_yaml_keys(project, ("lettering",), {"lettering": out} if out else None)
+    return {"path": str(path), "lettering": out}
+
+
+def delete_renders(project, n, names):
+    """刪除一章未選中的候選圖（拒絕刪除 picks 中選用的圖與路徑穿越檔名）。"""
+    n = _chapter(n)
+    if isinstance(names, str):
+        names = [names]
+    if not isinstance(names, list) or not names:
+        raise WorkspaceError("請指定要刪除的檔名")
+    rdir = compose.renders_dir(project, n).resolve()
+    picks = compose.load_picks(project, n)
+    picked_files = {entry.get("image") for entry in picks.values() if isinstance(entry, dict) and entry.get("image")}
+    deleted = []
+    for raw in names:
+        name = str(raw or "").strip()
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            raise WorkspaceError("不合法的候選圖檔名：%r" % raw)
+        if name in picked_files:
+            raise WorkspaceError("「%s」是目前已選用的圖，不能刪除；請先改選別張" % name)
+        target = (rdir / name).resolve()
+        if target.parent != rdir:
+            raise WorkspaceError("不合法的候選圖路徑：%r" % raw)
+        if target.is_file():
+            target.unlink()
+            deleted.append(name)
+    return {"chapter": n, "deleted": deleted}
+
+
 def overview(project):
+    from . import finish as finish_mod
     cfg = project.config
     drafts = {k: sorted(bible.list_drafts(project, k)) for k in ("character", "location")}
+    try:
+        fin = finish_mod.normalize_finish(cfg.get("finish"))
+    except ValueError:
+        fin = finish_mod.default_finish()
+    config_out = {k: cfg.get(k) for k in ("title", "style", "style_preset", "candidates", "megapixels", "sfx_mode", "reading", "comfy_profile")}
+    config_out["finish"] = fin
+    config_out["loras"] = list(cfg.get("loras") or []) if isinstance(cfg.get("loras"), list) else []
+    config_out["lora_mode"] = str(cfg.get("lora_mode") or "append").strip().lower()
+    config_out["lettering"] = dict(cfg.get("lettering") or {}) if isinstance(cfg.get("lettering"), dict) else {}
     return {
         "root": str(project.root),
         "title": str(cfg.get("title") or project.root.name),
-        "config": {k: cfg.get(k) for k in ("title", "style", "style_preset", "candidates", "megapixels", "sfx_mode", "reading")},
+        "config": config_out,
         "chapters": [chapter_status(project, n) for n in chapter_numbers(project)],
         "bible": {"characters": [{"id": cid, "name": c.get("name", cid)} for cid, c in project.characters.items()],
                   "locations": [{"id": lid, "name": c.get("name", lid)} for lid, c in project.locations.items()],
@@ -424,7 +586,11 @@ def normalize_storyboard(doc, n):
             if not clean.get("location"):
                 clean.pop("location", None)
             panels.append({k: clean[k] for k in PANEL_ORDER if k in clean} | {k: v for k, v in clean.items() if k not in PANEL_ORDER})
-        pages.append({"page": page.get("page"), "template": page.get("template"), "panels": panels})
+        entry = {"page": page.get("page"), "template": page.get("template")}
+        if page.get("bg"):
+            entry["bg"] = page["bg"]
+        entry["panels"] = panels
+        pages.append(entry)
     _no_duplicates(pages)
     out = {"version": 1, "chapter": int(n), "title": str(doc.get("title") or "")}
     out["pages"] = pages
@@ -459,6 +625,7 @@ def storyboard_issues(project, n, board, pages_data=None):
         issues += check.check_page_panels(project, page.get("page"), page.get("template"), page.get("panels"), pages_data)
         if page.get("page") in script_pages:
             issues += check.check_against_script(project, page["page"], page.get("panels") or [], script_pages[page["page"]])
+    issues += check.check_pacing(board, pages_data)
     return issues
 
 
@@ -753,3 +920,164 @@ def next_seeds(job, count, existing, seed_base=0):
             seen.add(seed)
         index += 1
     return out
+
+
+# ---------------------------------------------------------------------------
+# 分鏡版型庫（1.19.0）：內建模板＋專案自訂模板。自訂的存在專案資料夾的版型檔，
+# 用 project.yaml 的 layout（mode: merge）疊在內建的上面——分鏡頁的模板下拉就會出現（標「專案」）。
+# ---------------------------------------------------------------------------
+CUSTOM_LAYOUT_FILE = "layouts/custom.json"
+TEMPLATE_FIELDS = ("name", "mood", "turn", "panels", "shapes")
+
+
+def _template_row(key, tpl, source, builtin_keys):
+    row = {"key": key, "source": source, "overrides_builtin": source == "project" and key in builtin_keys}
+    for field in TEMPLATE_FIELDS:
+        if field in tpl:
+            row[field] = tpl[field]
+    row.setdefault("name", key)
+    return row
+
+
+def template_usage(project, keys=None):
+    """哪幾章哪幾頁用了這些模板：{key: ["第 1 章第 3 頁", …]}。分鏡檔讀不到的章略過。"""
+    wanted = set(keys) if keys is not None else None
+    used = {}
+    for n in chapter_numbers(project):
+        board = _read_json(project.root / "storyboard" / ("ch%03d.json" % n))
+        for page in (board or {}).get("pages") or []:
+            key = str((page or {}).get("template") or "")
+            if key and (wanted is None or key in wanted):
+                used.setdefault(key, []).append("第 %d 章第 %s 頁" % (n, page.get("page")))
+    return used
+
+
+def layout_library(project):
+    """分鏡版型頁的資料：頁面比例、每個模板（內建／專案、有沒有蓋掉內建的）、專案版型檔的設定、各模板用在哪裡。"""
+    builtin = layout.load_pages()
+    info = {}
+    try:
+        merged = layout.load_project_pages(project, info)
+    except layout.LayoutError as error:
+        raise WorkspaceError(str(error))
+    from_project = set(info.get("templates") or [])
+    builtin_keys = set(builtin["templates"])
+    rows = [_template_row(k, t, "project" if k in from_project else "builtin", builtin_keys)
+            for k, t in merged["templates"].items()]
+    page = merged["page"]
+    return {
+        "page": {k: page[k] for k in ("width_mm", "height_mm") if k in page},
+        "templates": rows,
+        "layout": info,
+        "custom_file": CUSTOM_LAYOUT_FILE,
+        "usage": template_usage(project),
+    }
+
+
+def _custom_target(project):
+    """自訂模板要寫進哪個檔：project.yaml 已經指定 layout 就用那個檔，否則用 layouts/custom.json。
+    回傳 (路徑, 要不要在 project.yaml 加 layout)。版型檔要在專案資料夾裡面。"""
+    try:
+        path, mode, name = layout.layout_spec(project)
+    except layout.LayoutError as error:
+        raise WorkspaceError(str(error))
+    root = Path(project.root).resolve()
+    if path is None:
+        return root / CUSTOM_LAYOUT_FILE, True
+    resolved = Path(path).resolve()
+    if root not in resolved.parents:
+        raise WorkspaceError("project.yaml 的 layout.file 指到專案資料夾外面（%s）；自訂模板只寫進專案資料夾裡的版型檔" % path)
+    return resolved, False
+
+
+def _write_layout_file(path, doc):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    tmp.replace(path)
+
+
+def check_custom_templates(project, text):
+    """只檢查不存檔：回傳 {templates: [列], notes: [提醒], conflicts: {builtin: [...], project: [...]}}。"""
+    try:
+        templates, notes = layout.parse_templates_text(text)
+        builtin = layout.load_pages()
+        info = {}
+        layout.load_project_pages(project, info)
+    except layout.LayoutError as error:
+        raise WorkspaceError(str(error))
+    builtin_keys = set(builtin["templates"])
+    project_keys = set(info.get("templates") or [])
+    for key, tpl in templates.items():
+        notes += layout.template_warnings(key, tpl)
+    used = template_usage(project, templates.keys())
+    for key in sorted(used):
+        if key in project_keys or key in builtin_keys:
+            notes.append("模板「%s」已經用在 %s；存檔後這幾頁會改用新的格子" % (key, "、".join(used[key][:5])
+                                                                         + ("…" if len(used[key]) > 5 else "")))
+    return {
+        "templates": [_template_row(k, t, "project", builtin_keys) for k, t in templates.items()],
+        "notes": notes,
+        "conflicts": {"builtin": sorted(k for k in templates if k in builtin_keys),
+                      "project": sorted(k for k in templates if k in project_keys)},
+    }
+
+
+def save_custom_templates(project, text, overwrite_builtin=False):
+    """把自訂模板存進專案的版型檔（同名的專案模板直接更新）。和內建模板同名時，要 overwrite_builtin 才會蓋掉。
+    第一次存檔會建立 layouts/custom.json，並在 project.yaml 加 layout: {file, mode: merge}。"""
+    result = check_custom_templates(project, text)
+    if result["conflicts"]["builtin"] and not overwrite_builtin:
+        raise WorkspaceError("模板代號「%s」和內建模板同名；改個代號，或勾選「蓋掉同名的內建模板」再存"
+                             % "、".join(result["conflicts"]["builtin"]))
+    templates, _ = layout.parse_templates_text(text)
+    path, add_spec = _custom_target(project)
+    doc = _read_json(path) if path.is_file() else None
+    if not isinstance(doc, dict):
+        doc = {"_說明": "這個專案自訂的分鏡版型（「分鏡版型」頁存的）。格式同 t2c/data/pages.json；"
+                       "project.yaml 的 layout 用 merge 疊在內建模板上。", "templates": {}}
+    doc.setdefault("templates", {})
+    added = [k for k in templates if k not in doc["templates"]]
+    updated = [k for k in templates if k in doc["templates"]]
+    doc["templates"].update(templates)
+    try:
+        layout.merge_pages(layout.load_pages(), layout.validate_pages(doc, str(path)), str(path))   # 合併後還要是合法版型
+    except layout.LayoutError as error:
+        raise WorkspaceError(str(error))
+    _write_layout_file(path, doc)
+    if add_spec:
+        rel = path.relative_to(Path(project.root).resolve()).as_posix()
+        _replace_yaml_keys(project, ("layout",), {"layout": {"file": rel, "mode": "merge"}})
+    return {"file": str(path), "added": added, "updated": updated, "notes": result["notes"]}
+
+
+def delete_custom_templates(project, keys):
+    """從專案版型檔刪掉自訂模板。還有分鏡在用的不刪（列出哪一章哪一頁）。
+    刪到一個都不剩、而且是 layouts/custom.json 時，連同檔案與 project.yaml 的 layout 一起拿掉。"""
+    keys = [str(k) for k in (keys or []) if str(k).strip()]
+    if not keys:
+        raise WorkspaceError("要給 keys（要刪的模板代號）")
+    path, add_spec = _custom_target(project)
+    doc = _read_json(path) if path.is_file() else None
+    have = (doc or {}).get("templates") or {}
+    missing = [k for k in keys if k not in have]
+    if add_spec or missing:
+        raise WorkspaceError("這些不是這個專案的自訂模板，不能刪：%s" % "、".join(missing or keys))
+    used = template_usage(project, keys)
+    if used:
+        raise WorkspaceError("還有分鏡在用，先到分鏡頁換掉再刪：%s" % "；".join(
+            "%s（%s）" % (k, "、".join(v[:5]) + ("…" if len(v) > 5 else "")) for k, v in sorted(used.items())))
+    for key in keys:
+        del have[key]
+    removed_file = False
+    if not have:
+        root = Path(project.root).resolve()
+        if path == (root / CUSTOM_LAYOUT_FILE).resolve():
+            path.unlink()
+            _replace_yaml_keys(project, ("layout",), None)
+            removed_file = True
+        else:
+            raise WorkspaceError("版型檔 %s 至少要留一個模板（這個檔是 project.yaml 自己指定的，不會自動拿掉）" % path)
+    else:
+        _write_layout_file(path, doc)
+    return {"file": str(path), "deleted": keys, "removed_file": removed_file}

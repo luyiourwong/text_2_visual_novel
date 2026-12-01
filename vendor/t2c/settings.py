@@ -6,7 +6,7 @@
 import json
 from pathlib import Path
 
-from . import comfy
+from . import comfy, modelhub
 
 
 def load(path=None, root=None):
@@ -21,11 +21,11 @@ def load(path=None, root=None):
     raise FileNotFoundError("找不到 config.json，請複製 config.example.json 再修改")
 
 # 介面可以改的鍵（白名單）。不在這裡的鍵一律拒絕，避免介面把 _說明 之類的東西寫回去。
-WRITABLE = ("providers", "default_provider", "stage_providers", "comfy", "lettering")
+WRITABLE = ("providers", "default_provider", "stage_providers", "comfy", "lettering", "tagcomplete", "qa", "models")
 
 # stage_providers 可以指定的階段（設定頁的下拉由這份清單產生，不要另外寫死）。
 # adapt＝改編規劃（plan 階段的 stage 鍵）、annotate＝切對話、bible＝視覺聖經。
-STAGES = ("adapt", "script", "storyboard", "bible", "annotate", "plan")
+STAGES = ("adapt", "script", "storyboard", "bible", "annotate", "plan", "qa")
 
 
 def save(data, path=None, root=None):
@@ -91,9 +91,11 @@ def _validate(cfg):
         default = str(cfg.get("default_provider") or "").strip()
         if default and ids and default not in ids:
             raise ValueError("default_provider「%s」不在 providers 裡（可選：%s）" % (default, "、".join(ids)))
-    for block in ("stage_providers", "comfy", "lettering"):
+    for block in ("stage_providers", "comfy", "lettering", "tagcomplete", "qa"):
         if block in cfg and not isinstance(cfg[block], dict):
             raise ValueError("%s 必須是物件" % block)
+    if "models" in cfg:
+        modelhub.validate(cfg["models"])                 # F7：模型資料夾與只掃描的資料夾
     _validate_comfy(cfg.get("comfy") or {})
 
 

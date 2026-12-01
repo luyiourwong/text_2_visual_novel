@@ -82,18 +82,22 @@ FE.PAGES.settings = async (ctx) => {
 
   const drawComfy = () => {
     const names = Object.keys(form.comfyui.profiles);
+    const profLabel = (n) => {
+      const k = ((form.comfyui.profiles[n] || {}).kind || "anima").toLowerCase();
+      return `${n}（${k === "moss" ? "MOSS-Image" : "Anima"}）`;
+    };
     const choose = (name) => { comfyEdit = name; drawComfy(); };
-    const list = h("select", { style: "width:220px", onchange: (e) => choose(e.target.value) },
-      [["", "（沒有 profile：用內建預設）"]].concat(names.map((n) => [n, n]))
+    const list = h("select", { style: "width:260px", onchange: (e) => choose(e.target.value) },
+      [["", "（沒有 profile：用內建預設）"]].concat(names.map((n) => [n, profLabel(n)]))
         .map(([value, label]) => h("option", { value, selected: comfyEdit === value }, label)));
     const presetSelect = names.length
-      ? h("select", { style: "width:220px", onchange: (e) => { form.comfyui.default_profile = e.target.value; } },
-          [["", "（不指定：用內建預設）"]].concat(names.map((n) => [n, n]))
+      ? h("select", { style: "width:260px", onchange: (e) => { form.comfyui.default_profile = e.target.value; } },
+          [["", "（不指定：用內建預設）"]].concat(names.map((n) => [n, profLabel(n)]))
             .map(([value, label]) => h("option", { value, selected: (form.comfyui.default_profile || "") === value }, label)))
       : h("span", { class: "small muted" }, "先新增一個 profile");
     const spec = form.comfyui.profiles[comfyEdit] || null;
     if (spec && spec.default_preset && !(spec.presets || {})[spec.default_preset]) spec.default_preset = "";   // 指向已被改名的 preset：清掉，存檔才不會又寫回去
-    const set = (key, value) => { spec[key] = value; };
+    const set = (key, value) => { spec[key] = value; if (key === "kind") drawComfy(); };
     const setModel = (key, value) => { spec.models = { ...(spec.models || {}), [key]: value }; };
     const picker = (key, label) => {
       const items = (comfyModels && comfyModels[key]) || [];

@@ -156,7 +156,7 @@ def test_comic_storyboard_tab_renders_panels():
     assert "async function storyboardPane" in text
     assert "/storyboard" in text and "/panels" in text
     assert "看這一格 JSON" in text and "看整章 JSON" in text
-    assert "boardPanel" in text and "SHOT_LABEL" in text and "chip-info" in text
+    assert "changeTemplate" in text and "miniPage" in text and "SHOT_LABEL" in text
 
 
 def test_comic_project_is_remembered_per_book_and_stale_id_recovers():
@@ -203,3 +203,33 @@ def test_b2_scroll_reduction_ui_hooks():
     assert "overview-grid" in overview and "scroll-table" in overview
     appearance = (UI / "page_appearance.js").read_text(encoding="utf-8")
     assert "master-detail" in appearance and "md-list" in appearance
+
+def test_comic_render_settings_apply_to_render_and_fill():
+    # 2026-12-01（照 t2c 1.18.0）：出圖 profile、出圖預設、候選張數放同一列，整章出圖、補頁、補格都用這一組。
+    text = (UI / "page_comic.js").read_text(encoding="utf-8")
+    assert "出圖設定（整章出圖、補這一頁、補這一格都用這一組）" in text
+    assert "comic_render_profile" in text and "comic_render_preset" in text and "comic_render_candidates" in text
+    run = text[text.index("async function runRender"):text.index("/* 組版＋嵌字")]
+    assert "payload.profile = renderProfile" in run and "payload.preset = renderPreset" in run
+    assert "payload.candidates = candidates" in run and "!payload.more" in run
+    assert "?profile=" in text and "panelsData.presets" in text
+
+
+def test_comic_storyboard_nav_prev_next_then_select():
+    # 分鏡換頁：「← 上一頁」「下一頁 →」同一列，頁碼選單在下一行。
+    text = (UI / "page_comic.js").read_text(encoding="utf-8")
+    nav = text[text.index("navHost.replaceChildren("):text.index("const shownEntries")]
+    first_row = nav[:nav.index('h("select"')]
+    assert "← 上一頁" in first_row and "下一頁 →" in first_row
+
+
+def test_comic_layouts_tab_sits_between_project_and_chapter():
+    # 2026-12-01（t2c 1.19.0）：左欄漫畫組與頁內分頁都把「分鏡版型」放在專案與章節之間。
+    shell = (UI / "shell.js").read_text(encoding="utf-8")
+    assert '["project", "專案與設定"],\n    ["layouts", "分鏡版型"],\n    ["chapter", "章節與劇本"],' in shell.replace("\r\n", "\n")
+    text = (UI / "page_comic.js").read_text(encoding="utf-8")
+    assert '[["project", "專案"], ["layouts", "分鏡版型"], ["chapter", "章節"]' in text
+    assert 'tab === "layouts" ? layoutsPane()' in text and "async function layoutsPane()" in text
+    for literal in ("現有版型", "自訂版型（JSON）", "匯入 JSON 檔…", "檢查並預覽", "存進這個專案", "複製成新版型",
+                    "蓋掉同名的內建模板", "/check`", "/save`", "/delete`", "FileReader", "custom_templates"):
+        assert literal in text, literal

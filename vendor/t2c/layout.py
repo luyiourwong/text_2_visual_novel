@@ -49,7 +49,7 @@ def _check_page(page, label):
     for key in ("width_mm", "height_mm", "width_px"):
         if key in page:
             _number(page[key], "%s：page.%s" % (label, key), positive=True)
-    for key in ("gutter_px", "frame_px"):
+    for key in ("gutter_px", "gutter_x_px", "gutter_y_px", "frame_px"):
         if key in page:
             _number(page[key], "%s：page.%s" % (label, key))
     if "margin" in page:
@@ -80,6 +80,8 @@ def _check_templates(templates, label):
             check_box(box, "%s：模板「%s」第 %d 格" % (label, key, i))
         if "mood" in tpl and not isinstance(tpl["mood"], str):
             raise LayoutError("%s：模板「%s」的 mood 要是字串（例如 \"action\"）：%r" % (label, key, tpl["mood"]))
+        if "turn" in tpl and tpl["turn"] not in ("before", "after"):
+            raise LayoutError("%s：模板「%s」的 turn 只能是 \"before\" 或 \"after\"：%r" % (label, key, tpl["turn"]))
         shapes = tpl.get("shapes")
         if shapes is not None:
             if not isinstance(shapes, list) or len(shapes) != len(panels):
@@ -286,12 +288,22 @@ def inset_polygon(points, distances):
     return out
 
 
+def gutter_xy(page):
+    """回傳 (左右格間距 gutter_x_px, 上下段間距 gutter_y_px)。未指定時退回 gutter_px。
+    日漫閱讀原則：段間距（gutter_y_px）大於格間距（gutter_x_px），視線才會自然走右→左、上→下。"""
+    base = float(page.get("gutter_px", 0))
+    gx = float(page.get("gutter_x_px", base))
+    gy = float(page.get("gutter_y_px", base))
+    return gx, gy
+
+
 def panel_poly_px(page, box, shape):
     """斜格在整頁上的像素多邊形（已扣掉一半的 gutter：貼著頁面內框的邊不扣，和 panel_rect_px 同規則），
     與它的外接矩形 (left, top, right, bottom)（四捨五入成整數，組版裁圖用）。"""
     points = check_shape(shape, box)
     left, top, right, bottom = inner_rect(page)
-    half = page.get("gutter_px", 0) / 2
+    gx, gy = gutter_xy(page)
+    half_x, half_y = gx / 2.0, gy / 2.0
     w, h = right - left, bottom - top
     eps = 1e-6
     distances = []
@@ -299,7 +311,14 @@ def panel_poly_px(page, box, shape):
         (ax, ay), (bx, by) = points[i], points[(i + 1) % len(points)]
         on_border = ((ax < eps and bx < eps) or (ax > 1 - eps and bx > 1 - eps)
                      or (ay < eps and by < eps) or (ay > 1 - eps and by > 1 - eps))
-        distances.append(0.0 if on_border else half)
+        if on_border:
+            distances.append(0.0)
+        else:
+            # 依邊的傾斜角度在 half_y（水平邊）與 half_x（垂直邊）間插值；用 cos²／sin² 當權重（加起來剛好 1），
+            # 斜邊的白邊才不會比兩種間距都寬（1.17 用 cos／sin 線性加權，2d 的斜白邊 37px＞段間距 34px）。
+            dx, dy = abs(bx - ax) * w, abs(by - ay) * h
+            length2 = dx * dx + dy * dy or 1.0
+            distances.append((dx * dx * half_y + dy * dy * half_x) / length2)
     px = [(left + x * w, top + y * h) for x, y in points]
     poly = inset_polygon(px, distances)
     rect = (round(min(p[0] for p in poly)), round(min(p[1] for p in poly)),
@@ -321,15 +340,16 @@ def inner_rect(page):
 
 
 def panel_rect_px(page, box):
-    """格子在整頁上的像素框，已扣掉一半的 gutter（相鄰兩格加起來剛好一個 gutter）。"""
+    """格子在整頁上的像素框，已扣掉一半的 gutter（相鄰兩格加起來剛好一個 gutter；段間距可大於格間距）。"""
     x0, y0, x1, y1 = check_box(box)
     left, top, right, bottom = inner_rect(page)
-    half = page.get("gutter_px", 0) / 2
+    gx, gy = gutter_xy(page)
+    half_x, half_y = gx / 2.0, gy / 2.0
     w, h = right - left, bottom - top
-    px0 = left + x0 * w + (half if x0 > 0 else 0)
-    py0 = top + y0 * h + (half if y0 > 0 else 0)
-    px1 = left + x1 * w - (half if x1 < 1 else 0)
-    py1 = top + y1 * h - (half if y1 < 1 else 0)
+    px0 = left + x0 * w + (half_x if x0 > 0 else 0)
+    py0 = top + y0 * h + (half_y if y0 > 0 else 0)
+    px1 = left + x1 * w - (half_x if x1 < 1 else 0)
+    py1 = top + y1 * h - (half_y if y1 < 1 else 0)
     return (round(px0), round(py0), round(px1), round(py1))
 
 
@@ -365,3 +385,85 @@ def from_moss_bbox(bbox, width, height):
     y0, x0, y1, x1 = bbox
     return [(x0 + width / 2.0) / width, (y0 + height / 2.0) / height,
             (x1 + width / 2.0) / width, (y1 + height / 2.0) / height]
+
+
+# ---------------------------------------------------------------------------
+# 自訂版型（1.19.0）：使用者在「分鏡版型」頁貼上或匯入的 JSON → 模板。存檔在 workspace.save_custom_templates。
+# ---------------------------------------------------------------------------
+COVER_GRID = 120                  # 檢查鋪滿時的取樣格數（每邊）；取格子中心點，避開剛好落在邊界上
+COVER_TOLERANCE = 0.01            # 空白或重疊超過頁面內框的 1% 才提醒
+
+
+def parse_templates_text(text, label="貼上的 JSON"):
+    """使用者貼上或匯入的 JSON → {模板 key: 模板}。接受三種寫法：
+    ① 和 pages.json 一樣的 {"templates": {...}}（page 會被忽略，回傳的 notes 會說）；
+    ② 直接是 {key: {name, panels, …}, …}；
+    ③ 單一模板 {"key": "...", "name": "...", "panels": [...]}。
+    回傳 (templates, notes)。格式錯誤丟 LayoutError（寫出第幾行第幾欄、哪個模板第幾格）。"""
+    if isinstance(text, (dict, list)):
+        data = text
+    else:
+        source = str(text or "").strip()
+        if not source:
+            raise LayoutError("%s是空的：貼上 JSON 或匯入 .json 檔" % label)
+        try:
+            data = json.loads(source)
+        except json.JSONDecodeError as error:
+            raise LayoutError("%s不是合法的 JSON：第 %d 行第 %d 欄：%s" % (label, error.lineno, error.colno, error.msg))
+    notes = []
+    if not isinstance(data, dict):
+        raise LayoutError("%s最外層要是物件：{\"templates\": {…}}、{key: 模板, …} 或單一模板 {\"key\": …, \"panels\": […]}" % label)
+    if "templates" in data:
+        if "page" in data:
+            notes.append("page（頁面尺寸、頁邊、格間距）不會套用：自訂版型只加模板，頁面設定照內建的")
+        templates = data.get("templates")
+    elif "panels" in data:
+        key = str(data.get("key") or "").strip()
+        if not key:
+            raise LayoutError("%s是單一模板，要加一個 key（模板代號，例如 \"my4\"）" % label)
+        templates = {key: {k: v for k, v in data.items() if k != "key"}}
+    else:
+        templates = data
+    _check_templates(templates, label)
+    return {k: dict(v) for k, v in templates.items() if not str(k).startswith("_")}, notes
+
+
+def coverage_issues(tpl):
+    """格子有沒有剛好鋪滿頁面內框：回傳 (空白比例, 重疊比例)。斜格用多邊形、直角格用框。"""
+    shapes = template_shapes(tpl)
+    regions = []
+    for box, shape in zip(tpl["panels"], shapes):
+        if shape is None:
+            x0, y0, x1, y1 = (float(v) for v in box)
+            regions.append(("box", (x0, y0, x1, y1)))
+        else:
+            regions.append(("poly", shape))
+    gap = overlap = 0
+    n = COVER_GRID
+    for iy in range(n):
+        y = (iy + 0.5) / n
+        for ix in range(n):
+            x = (ix + 0.5) / n
+            hits = 0
+            for kind, region in regions:
+                if kind == "box":
+                    x0, y0, x1, y1 = region
+                    hits += x0 <= x <= x1 and y0 <= y <= y1
+                else:
+                    hits += point_in_polygon(x, y, region)
+            gap += hits == 0
+            overlap += hits > 1
+    return gap / float(n * n), overlap / float(n * n)
+
+
+def template_warnings(key, tpl):
+    """存檔前的提醒（不擋存檔）：沒鋪滿、格子重疊、少了 name。"""
+    notes = []
+    gap, overlap = coverage_issues(tpl)
+    if gap > COVER_TOLERANCE:
+        notes.append("模板「%s」有 %.0f%% 的頁面沒有格子（格子要剛好鋪滿頁面內框，白邊在組版時才扣）" % (key, gap * 100))
+    if overlap > COVER_TOLERANCE:
+        notes.append("模板「%s」有 %.0f%% 的面積被兩格以上蓋到（格子彼此重疊）" % (key, overlap * 100))
+    if not str(tpl.get("name") or "").strip():
+        notes.append("模板「%s」沒有 name：下拉選單只會顯示代號" % key)
+    return notes

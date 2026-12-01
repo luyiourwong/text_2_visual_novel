@@ -1192,7 +1192,9 @@
       h("div", { class: "row wrap", style: "align-items:center;justify-content:space-between;gap:10px" },
         h("div", { class: "row wrap", style: "gap:8px;align-items:center" },
           filterHost,
-          h("a", { class: "btn sm", href: `#/book/${encodeURIComponent(bookId)}/cast` }, "編輯角色名冊（表單）")),
+          h("a", { class: "btn sm", href: `#/book/${encodeURIComponent(bookId)}/cast` }, "編輯角色名冊（表單）"),
+          h("a", { class: "btn sm ghost", href: `#/book/${encodeURIComponent(bookId)}/assets` }, "去 VN 素材 →"),
+          h("a", { class: "btn sm ghost", href: `#/book/${encodeURIComponent(bookId)}/comic?tab=render` }, "去漫畫出圖 →")),
         syncBar()),
       h("div", { style: "margin-top:8px;padding-top:8px;border-top:1px solid var(--line)" }, batchHost));
 

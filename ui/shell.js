@@ -18,6 +18,7 @@
 
   const COMIC_TABS = [
     ["project", "專案與設定"],
+    ["layouts", "分鏡版型"],
     ["chapter", "章節與劇本"],
     ["storyboard", "分鏡"],
     ["render", "出圖"],
@@ -136,8 +137,10 @@
     hidden: true,
     title: "回到 Novel Studio 編輯原著與設定集",
   }, "Novel Studio ↗");
+  if (window.T2Themes) T2Themes.init();
+  const themeBtn = window.T2Themes ? T2Themes.button("chip") : "";
   const chip = h("a", { class: "chip", href: "#/settings", "data-llm-chip": "", title: "AI 設定" }, "AI");
-  const topSlot = h("div", { class: "row", style: "gap:6px;align-items:center" }, suiteLink, nsLink, chip);
+  const topSlot = h("div", { class: "row", style: "gap:6px;align-items:center" }, themeBtn, suiteLink, nsLink, chip);
 
   FE.api("/api/settings").then((st) => {
     const suite = (st && st.suite) || {};

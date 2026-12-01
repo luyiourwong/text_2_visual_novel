@@ -364,6 +364,7 @@ def create_app(config: Config, llm_factory: Callable[[], LlmFn] | None = None, c
             loras=body.get("loras") if "loras" in body else None,
             lora_mode=body.get("lora_mode") if "lora_mode" in body else None,
             project=body.get("project") if "project" in body else None,
+            finish=body.get("finish") if "finish" in body else None,
         )
 
     @app.post("/api/books/{book_id}/comic/{project_id}/chapter/{number}/source")
@@ -373,9 +374,39 @@ def create_app(config: Config, llm_factory: Callable[[], LlmFn] | None = None, c
             return comic.write_source(book_id, project_id, number, ctx.config)
         return comic.save_source(book_id, project_id, number, str(body.get("text") or ""), ctx.config)
 
+    @app.get("/api/books/{book_id}/comic/{project_id}/chapter/{number}/artifacts")
+    def comic_artifacts(book_id: str, project_id: str, number: int):
+        return comic.chapter_artifacts(book_id, project_id, number, ctx.config)
+
+    # ---- 漫畫：分鏡版型庫（t2c 1.19.0；寫在漫畫專案的 layouts/custom.json）
+    @app.get("/api/books/{book_id}/comic/{project_id}/layouts")
+    def comic_layouts(book_id: str, project_id: str):
+        return comic.layouts(book_id, project_id, ctx.config)
+
+    @app.post("/api/books/{book_id}/comic/{project_id}/layouts/check")
+    async def comic_layouts_check(book_id: str, project_id: str, request: Request):
+        body = await request.json()
+        return comic.layouts_check(book_id, project_id, (body or {}).get("text"), ctx.config)
+
+    @app.post("/api/books/{book_id}/comic/{project_id}/layouts/save")
+    async def comic_layouts_save(book_id: str, project_id: str, request: Request):
+        body = await request.json() or {}
+        return comic.layouts_save(book_id, project_id, body.get("text"), bool(body.get("overwrite_builtin")), ctx.config)
+
+    @app.post("/api/books/{book_id}/comic/{project_id}/layouts/delete")
+    async def comic_layouts_delete(book_id: str, project_id: str, request: Request):
+        body = await request.json() or {}
+        return comic.layouts_delete(book_id, project_id, body.get("keys"), ctx.config)
+
     @app.get("/api/books/{book_id}/comic/{project_id}/chapter/{number}/storyboard")
     def comic_storyboard(book_id: str, project_id: str, number: int):
         return comic.storyboard(book_id, project_id, number, ctx.config)
+
+    @app.put("/api/books/{book_id}/comic/{project_id}/chapter/{number}/storyboard")
+    async def comic_storyboard_save(book_id: str, project_id: str, number: int, request: Request):
+        body = await request.json()
+        doc = body.get("storyboard") if isinstance(body, dict) and "storyboard" in body else body
+        return comic.save_storyboard(book_id, project_id, number, doc, ctx.config)
 
     @app.post("/api/books/{book_id}/comic/{project_id}/chapter/{number}/compile")
     async def comic_compile(book_id: str, project_id: str, number: int, request: Request):
@@ -383,8 +414,8 @@ def create_app(config: Config, llm_factory: Callable[[], LlmFn] | None = None, c
         return comic.compile_panel(book_id, project_id, number, str(body.get("panel") or ""), ctx.config)
 
     @app.get("/api/books/{book_id}/comic/{project_id}/chapter/{number}/panels")
-    def comic_panels(book_id: str, project_id: str, number: int):
-        return comic.panels(book_id, project_id, number, ctx.config)
+    def comic_panels(book_id: str, project_id: str, number: int, profile: str = ""):
+        return comic.panels(book_id, project_id, number, ctx.config, profile=profile or None)
 
     @app.post("/api/books/{book_id}/comic/{project_id}/chapter/{number}/pick")
     async def comic_pick(book_id: str, project_id: str, number: int, request: Request):
@@ -459,6 +490,9 @@ def create_app(config: Config, llm_factory: Callable[[], LlmFn] | None = None, c
         config_now = ctx.config
         comic.open_project(book_id, project_id, config_now)      # 專案不存在就在這裡擋
         preset = str(body.get("preset") or "").strip() or None
+        profile = str(body.get("profile") or "").strip() or None   # 出圖分頁臨時換的 profile；空＝專案設定
+        if profile:
+            comic.render_options(book_id, project_id, profile=profile, config=config_now)   # 不存在就在這裡擋
         force = bool(body.get("force"))
         page, panel, candidates = render_subset(body)      # 第四段：只補某一頁／某一格與候選張數
         more = body.get("more")                            # 「加畫 N 張」：每格再畫 N 個沒用過的 seed
@@ -473,10 +507,31 @@ def create_app(config: Config, llm_factory: Callable[[], LlmFn] | None = None, c
         def run(j: Any) -> dict[str, Any]:
             return comic.comic_render_job(j, book_id, project_id, [int(number)], preset=preset, force=force,
                                           page=page, panel=panel, candidates=candidates, more=more,
-                                          config=config_now)
+                                          profile=profile, config=config_now)
 
         return jobs.start(book_id, "comic", [int(number)], "ComfyUI", run,
                           save_record(work, config_now)).summary()
+
+    @app.get("/api/books/{book_id}/comic/{project_id}/chapter/{number}/faces")
+    def comic_faces_status(book_id: str, project_id: str, number: int):
+        """臉框自動偵測（V6a，選用）的狀態：能不能用、這一章偵測了幾張。"""
+        return comic.faces_status(book_id, project_id, number, ctx.config)
+
+    @app.post("/api/books/{book_id}/comic/{project_id}/chapter/{number}/faces")
+    async def comic_faces_start(book_id: str, project_id: str, number: int, request: Request):
+        body = await request.json() if request.headers.get("content-length", "0") != "0" else {}
+        work = ctx.studio.work(book_id)
+        config_now = ctx.config
+        status = comic.faces_status(book_id, project_id, number, config_now)   # 專案不存在、沒裝套件就在這裡擋
+        if not status["ready"]:
+            raise comic.ComicError(status["reason"])
+        picks_only, force = bool(body.get("picks_only")), bool(body.get("force"))
+
+        def run(j: Any) -> dict[str, Any]:
+            return comic.comic_faces_job(j, book_id, project_id, int(number), picks_only=picks_only, force=force,
+                                         config=config_now)
+
+        return jobs.start(book_id, "comic", [int(number)], "臉框偵測", run, save_record(work, config_now)).summary()
 
     @app.post("/api/books/{book_id}/comic/{project_id}/chapter/{number}/renders/delete")
     async def comic_renders_delete(book_id: str, project_id: str, number: int, request: Request):

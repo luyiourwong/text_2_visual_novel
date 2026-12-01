@@ -43,7 +43,7 @@ READABLE_TEXT = [
     re.compile(r"\b(titles?|headlines?|slogans?|lettering|words|text)\b", re.I),                       # 標題、標語、字
 ]
 
-PANEL_KEYS = {"slot", "id", "shot", "angle", "location", "scene", "characters", "objects", "sfx", "bubbles", "seeds"}
+PANEL_KEYS = {"slot", "id", "shot", "angle", "location", "scene", "characters", "objects", "sfx", "bubbles", "seeds", "effect", "border"}
 CHAR_KEYS = {"id", "outfit", "pose", "expression", "box", "extra"}   # extra：臨時角色旗標（D9）
 BUBBLE_KEYS = {"kind", "speaker", "text", "anchor", "offscreen"}
 
@@ -442,4 +442,101 @@ def check_plan(project, plan, pages_data, want_pages=None, source=None):
                 issues.append(Issue("error", w, "地點「%s」不在 bible/locations；沒有合適的地點就省略" % loc))
             if source_norm and str(p.get("source") or "").strip() and plan_source_issue(source_norm, p.get("source")):
                 issues.append(Issue("warn", w, "原著依據「%s」在原著裡找不到（可能是改寫或編出來的）；請對照原著，source 要引原文" % shown(p.get("source"), 20)))
+    issues += _cross_cut_issues(plan["pages"], pages_data)
+    return issues
+
+
+# ---------------------------------------------------------------------------
+# 分鏡節奏健檢（只給 warn 提醒，不擋存檔：借鏡《マンガの原理》與商業日漫分鏡原則）
+# ---------------------------------------------------------------------------
+def _has_cross_cut(tpl):
+    """判斷模板是否有標準十字切線（十字切り：同一內部交點被 4 格以上共用）。"""
+    if not isinstance(tpl, dict):
+        return False
+    counts = {}
+    for box in tpl.get("panels") or []:
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            continue
+        x0, y0, x1, y1 = box
+        for x in (x0, x1):
+            for y in (y0, y1):
+                if 0.01 < x < 0.99 and 0.01 < y < 0.99:
+                    key = (round(float(x), 2), round(float(y), 2))
+                    counts[key] = counts.get(key, 0) + 1
+    return any(c >= 4 for c in counts.values())
+
+
+def _cross_cut_issues(pages, pages_data):
+    """整章 ≥ 4 頁且標準十字切線頁超過 20% 時提醒（壓低 4a／6a 比率）。"""
+    if not pages_data or not isinstance(pages, list) or len(pages) < 4:
+        return []
+    templates = pages_data.get("templates") or {}
+    cross_pages = []
+    for pg in pages:
+        if not isinstance(pg, dict):
+            continue
+        tpl = templates.get(str(pg.get("template") or ""))
+        if _has_cross_cut(tpl):
+            cross_pages.append(pg.get("page"))
+    ratio = len(cross_pages) / float(len(pages))
+    if ratio > 0.20:
+        return [Issue("warn", "整章版型",
+                      "標準十字切線模板（如 4a／6a）佔了 %d/%d 頁（%.0f%%，第 %s 頁），視線容易停頓；建議改用錯位或微斜模板（4c、4e、4sl、4sr、5c、6b）"
+                      % (len(cross_pages), len(pages), ratio * 100, "、".join(str(p) for p in cross_pages)))]
+    return []
+
+
+def check_pacing(board, pages_data=None):
+    """檢查整章分鏡的漫畫閱讀節奏：連續同景別、連續高密度擁擠頁、整章缺乏大格／特寫。"""
+    issues = []
+    pages = (board or {}).get("pages") if isinstance(board, dict) else None
+    if not isinstance(pages, list) or not pages:
+        return issues
+
+    dense_run = []
+    has_big_page = False
+    has_closeup = False
+
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        pno = page.get("page")
+        panels = [p for p in (page.get("panels") or []) if isinstance(p, dict)]
+        if len(panels) <= 3:
+            has_big_page = True
+        if len(panels) >= 5:
+            dense_run.append(pno)
+        else:
+            if len(dense_run) >= 2:
+                issues.append(Issue("warn", "第 %s–%s 頁" % (dense_run[0], dense_run[-1]),
+                                    "連續 %d 頁都是 5 格以上高密度版型，讀起來容易擁擠；建議穿插 1–3 格或「一大配多小」大格模板（如 3b／4b）" % len(dense_run)))
+            dense_run = []
+
+        # 單頁內連續 3 格以上相同 shot
+        run_shot, run_slots = None, []
+        for p in panels:
+            shot = str(p.get("shot") or "medium")
+            if shot in ("close", "extreme_close"):
+                has_closeup = True
+            if shot == run_shot:
+                run_slots.append(p.get("slot"))
+            else:
+                if len(run_slots) >= 3:
+                    issues.append(Issue("warn", "第 %s 頁" % pno,
+                                        "第 %s–%s 格連續 %d 格都是「%s」景別，畫面容易單調；建議遠景、中景、近景／特寫交替"
+                                        % (run_slots[0], run_slots[-1], len(run_slots), run_shot)))
+                run_shot, run_slots = shot, [p.get("slot")]
+        if len(run_slots) >= 3:
+            issues.append(Issue("warn", "第 %s 頁" % pno,
+                                "第 %s–%s 格連續 %d 格都是「%s」景別，畫面容易單調；建議遠景、中景、近景／特寫交替"
+                                % (run_slots[0], run_slots[-1], len(run_slots), run_shot)))
+
+    if len(dense_run) >= 2:
+        issues.append(Issue("warn", "第 %s–%s 頁" % (dense_run[0], dense_run[-1]),
+                            "連續 %d 頁都是 5 格以上高密度版型，讀起來容易擁擠；建議穿插 1–3 格或「一大配多小」大格模板（如 3b／4b）" % len(dense_run)))
+
+    if len(pages) >= 3 and not has_big_page and not has_closeup:
+        issues.append(Issue("warn", "整章節奏", "整章沒有特寫格（close／extreme_close）也沒有 1–3 格大格頁，容易缺少情緒起伏"))
+
+    issues += _cross_cut_issues(pages, pages_data)
     return issues

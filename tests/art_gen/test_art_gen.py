@@ -382,3 +382,20 @@ def test_vendor_backend_chains_preset_lora_and_profile_loras_with_triggers():
     assert [n["inputs"]["strength_model"] for n in lora_nodes] == [1.0, 0.7, 0.4]
     texts = [n["inputs"].get("text", "") for n in wf.values() if n["class_type"] == "CLIPTextEncode"]
     assert any("ink wash" in t and "fine lines" in t and "should_not_appear" not in t for t in texts)
+
+
+def test_refresh_manifest_works_with_cast_only_without_scenes(env):
+    """還沒跑 VN 標註（無 scenes/、gold/），只要有 cast.json 就能建立角色頭像／立繪清單並直接出圖。"""
+    import shutil
+
+    config, work = env
+    for folder in ("scenes", "gold"):
+        target = work / folder
+        if target.exists():
+            shutil.rmtree(target)
+    if (work / "manifest.json").exists():
+        (work / "manifest.json").unlink()
+    manifest = refresh_manifest(config, work, "bk")
+    ids = {a["asset_id"] for a in manifest["assets"]}
+    assert any(aid.startswith("headshot_") for aid in ids)
+    assert any(aid.startswith("sprite_") for aid in ids)

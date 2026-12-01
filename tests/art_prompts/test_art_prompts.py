@@ -78,7 +78,7 @@ def test_bg_index_first_occurrence_wins():
 
 def test_split_sprite_file():
     assert split_sprite_file("assets/sprite/ellie_reed_neutral.png") == ("ellie_reed", "neutral")
-    assert split_sprite_file("assets/sprite/yumin_1_worried.png") == ("yumin_1", "worried")
+    assert split_sprite_file("assets/sprite/wang_1_worried.png") == ("wang_1", "worried")
     for bad in ("assets/sprite/ellie.png", "assets/bg/x_smile.png", "assets/sprite/_smile.png", "assets/sprite/a_smile.jpg"):
         with pytest.raises(ValueError):
             split_sprite_file(bad)

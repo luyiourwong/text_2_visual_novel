@@ -268,28 +268,40 @@ def read_settings(book_id: str, project_id: str, config: Config | None = None) -
                 doc = loaded
         except (OSError, ValueError) as error:
             raise ComicError("讀不到 %s：%s" % (path, error)) from error
+    from . import comic_finish
+
     lettering = doc.get("lettering")
     kept = dict(lettering) if isinstance(lettering, dict) else {}
     loras = _parse_project_loras(doc.get("loras")) if isinstance(doc.get("loras"), list) else []
     lora_mode = str(doc.get("lora_mode") or "append").strip()
     if lora_mode not in LORA_MODES:
         lora_mode = "append"
+    try:
+        finish = comic_finish.normalize_finish(doc.get("finish"))
+    except ValueError:
+        finish = comic_finish.default_finish()
     return {
         "lettering": kept,
         "problems": font_problems(kept),
         "loras": loras,
         "lora_mode": lora_mode,
+        "finish": finish,
+        "finish_palettes": comic_finish.load_palettes(),
         "project": _read_project_style(book_id, project_id, cfg),
         "style_presets": _style_presets_info(),
         "comfy_profiles": list(cfg.comfy_profiles.keys()),
+        "comfy_profile_kinds": {k: str((v or {}).get("kind") or "anima") for k, v in cfg.comfy_profiles.items()},
         "comfy_default_profile": cfg.comfy_default_profile,
     }
 
 
 def save_settings(book_id: str, project_id: str, lettering: dict[str, Any] | None = None,
                   config: Config | None = None, *, loras: Any = None,
-                  lora_mode: str | None = None, project: dict[str, Any] | None = None) -> dict[str, Any]:
-    """存漫畫專案設定：lettering、專案專屬 loras／lora_mode（寫 settings.json），與 project 畫風／profile（寫 project.yaml）。"""
+                  lora_mode: str | None = None, project: dict[str, Any] | None = None,
+                  finish: dict[str, Any] | None = None) -> dict[str, Any]:
+    """存漫畫專案設定：lettering、專案專屬 loras／lora_mode／finish（寫 settings.json），與 project 畫風／profile（寫 project.yaml）。"""
+    from . import comic_finish
+
     config = _config(config)
     current = read_settings(book_id, project_id, config)
     merged_lettering = dict(current["lettering"])
@@ -326,10 +338,17 @@ def save_settings(book_id: str, project_id: str, lettering: dict[str, Any] | Non
             raise ComicError("lora_mode 只能是 %s（目前是 %r）" % ("、".join(LORA_MODES), lora_mode))
         merged_mode = mode
 
+    merged_finish = dict(current["finish"])
+    if finish is not None:
+        try:
+            merged_finish = comic_finish.normalize_finish(finish)
+        except ValueError as exc:
+            raise ComicError(str(exc)) from exc
+
     if project is not None:
         _save_project_style(book_id, project_id, project, config)
 
-    if lettering is not None or loras is not None or lora_mode is not None:
+    if lettering is not None or loras is not None or lora_mode is not None or finish is not None:
         path = settings_path(book_id, project_id, config)
         config.assert_writable(path)
         from .atomic import write_atomic
@@ -338,6 +357,8 @@ def save_settings(book_id: str, project_id: str, lettering: dict[str, Any] | Non
         if merged_loras or merged_mode != "append":
             doc["loras"] = merged_loras
             doc["lora_mode"] = merged_mode
+        if merged_finish.get("mode") != "off":
+            doc["finish"] = merged_finish
         write_atomic(path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
 
     return read_settings(book_id, project_id, config)
@@ -1124,7 +1145,7 @@ def comic_job(fe: Any, book_id: str, project_id: str, chapters: list[int], stage
 
 def render_chapter(book_id: str, project_id: str, number: int, *, preset: str | None = None,
                    force: bool = False, page: int | None = None, panel: str | None = None,
-                   candidates: int | None = None, should_stop=None, on_event=None,
+                   candidates: int | None = None, profile: str | None = None, should_stop=None, on_event=None,
                    config: Config | None = None) -> dict[str, Any]:
     """送 ComfyUI 出圖；回傳這一章寫出的檔名。停止時丟 render.Cancelled（由任務層轉 stopped）。
 
@@ -1138,7 +1159,7 @@ def render_chapter(book_id: str, project_id: str, number: int, *, preset: str | 
     try:
         jobs = render.chapter_jobs(project, number, page=page, panel=panel, candidates=candidates)
         written = render.render_jobs(project, number, jobs, cfg, preset_name=preset, force=force,
-                                     should_stop=should_stop, on_event=on_event)
+                                     should_stop=should_stop, on_event=on_event, profile_name=profile or None)
     except render.Cancelled:
         raise
     except _COMFY_ERRORS as error:
@@ -1147,7 +1168,7 @@ def render_chapter(book_id: str, project_id: str, number: int, *, preset: str | 
 
 
 def render_more(book_id: str, project_id: str, number: int, *, page: int | None = None, panel: str | None = None,
-                more: int = 1, preset: str | None = None, should_stop=None, on_event=None,
+                more: int = 1, preset: str | None = None, profile: str | None = None, should_stop=None, on_event=None,
                 config: Config | None = None) -> dict[str, Any]:
     """「加畫 N 張」：每格再畫 N 個還沒用過的 seed（t2c 的 render.plan_more）。
 
@@ -1164,12 +1185,13 @@ def render_more(book_id: str, project_id: str, number: int, *, page: int | None 
     cfg = comic_cfg(config, read_settings(book_id, project_id, config))
     try:
         jobs = render.chapter_jobs(project, number, page=page, panel=panel)
-        profile = render.resolve_profile(cfg, project, None)
-        chosen, _preset, default_preset = render.resolve_preset(cfg, preset, profile)
+        prof = render.resolve_profile(cfg, project, profile or None)
+        chosen, _preset, default_preset = render.resolve_preset(cfg, preset, prof)
+        # 已畫過的 seed 要用「這一組 profile」的檔名去找，否則換了 profile 會挑到畫過的 seed、加畫變成全部略過
         jobs = render.plan_more(project, number, jobs, count, chosen, default_preset,
-                                None, t2c_comfy.default_profile_name(cfg))
+                                prof["name"], t2c_comfy.default_profile_name(cfg))
         written = render.render_jobs(project, number, jobs, cfg, preset_name=preset, force=False,
-                                     should_stop=should_stop, on_event=on_event)
+                                     should_stop=should_stop, on_event=on_event, profile_name=prof["name"])
     except render.Cancelled:
         raise
     except _COMFY_ERRORS as error:
@@ -1214,10 +1236,64 @@ def _scope_text(page: int | None, panel: str | None) -> str:
     return ""
 
 
+def _face_tools(config: Config | None = None, settings: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
+    """臉框偵測（V6a，選用）能不能用：(設定, "") 或 (None, 原因)。模型路徑相對於本專案資料夾。"""
+    from vendor.t2c.extra import face_detect
+
+    if not face_detect.available():
+        return None, face_detect.missing_hint()
+    opts = face_detect.settings_of(comic_cfg(config, settings), REPO_ROOT)
+    if not opts["model"].is_file():
+        return None, "找不到臉框偵測模型：%s（下載 %s 放到這裡，或改 qa.face_model）" % (
+            opts["model"], face_detect.MODEL_URL % opts["variant"])
+    return opts, ""
+
+
+def faces_status(book_id: str, project_id: str, number: int, config: Config | None = None) -> dict[str, Any]:
+    """嵌字分頁用：臉框偵測能不能用、這一章偵測了幾張（照 t2c 的 /api/qa/status）。"""
+    from vendor.t2c import qa as t2c_qa
+
+    project = open_project(book_id, project_id, config)
+    opts, why = _face_tools(config, read_settings(book_id, project_id, config))
+    data = _call(t2c_qa.load, project, number)
+    images = t2c_qa.chapter_images(project, number)
+    done = sum(1 for p in images if t2c_qa.faces_for(data, p) is not None)
+    return {"ready": opts is not None, "reason": why, "done": done, "total": len(images),
+            "model": data.get("faces_model", "")}
+
+
+def comic_faces_job(fe: Any, book_id: str, project_id: str, number: int, *, picks_only: bool = False,
+                    force: bool = False, config: Config | None = None) -> dict[str, Any]:
+    """fekit 任務：偵測一章出圖的臉框，寫進 build/qa/chNNN.json；嵌字會優先避開偵測到的臉。"""
+    from vendor.t2c import qa as t2c_qa
+    from vendor.t2c.extra import face_detect
+
+    from .errors import JobStopped
+
+    project = open_project(book_id, project_id, config)
+    opts, why = _face_tools(config, read_settings(book_id, project_id, config))
+    if opts is None:
+        raise ComicError(why)
+
+    def checkpoint() -> None:
+        if fe.stop_requested:
+            raise JobStopped()
+
+    try:
+        detector = face_detect.FaceDetector(opts["model"], opts["threshold"], opts["iou"])
+        out = t2c_qa.detect_chapter(project, number, detector, picks_only=picks_only, force=force,
+                                     checkpoint=checkpoint,
+                                     progress=lambda i, total, name: fe.set(progress=(i - 1, total), note=name))
+    except (face_detect.FaceDetectError, t2c_qa.QaError) as error:
+        raise ComicError(str(error)) from error
+    return {"text": "偵測 %d 張、略過 %d 張；找到 %d 個臉框（嵌字會優先避開）" % (out["done"], out["skipped"], out["faces"]),
+            "done": out["done"], "skipped": out["skipped"], "faces": out["faces"]}
+
+
 def comic_render_job(fe: Any, book_id: str, project_id: str, chapters: list[int], *,
                      preset: str | None = None, force: bool = False, page: int | None = None,
                      panel: str | None = None, candidates: int | None = None, more: int | None = None,
-                     config: Config | None = None) -> dict[str, Any]:
+                     profile: str | None = None, config: Config | None = None) -> dict[str, Any]:
     """fekit 任務的 target：跑出圖；render.Cancelled 與 llm.Cancelled 都轉 JobStopped（R7）。
 
     ``more`` 有值時走「加畫 N 張」（render_more），否則走「補到 candidates 張」（render_chapter）。
@@ -1250,11 +1326,11 @@ def comic_render_job(fe: Any, book_id: str, project_id: str, chapters: list[int]
         try:
             if more:
                 out = render_more(book_id, project_id, number, preset=preset, page=page, panel=panel,
-                                  more=more, should_stop=lambda: bool(fe.stop_requested), on_event=emit,
+                                  more=more, profile=profile, should_stop=lambda: bool(fe.stop_requested), on_event=emit,
                                   config=config)
             else:
                 out = render_chapter(book_id, project_id, number, preset=preset, force=force, page=page,
-                                     panel=panel, candidates=candidates,
+                                     panel=panel, candidates=candidates, profile=profile,
                                      should_stop=lambda: bool(fe.stop_requested), on_event=emit, config=config)
         except (render.Cancelled, t2c_llm.Cancelled) as error:
             raise JobStopped() from error
@@ -1326,6 +1402,54 @@ def chapter_status(book_id: str, project_id: str, number: int, config: Config | 
     return _call(t2c_workspace.chapter_status, project, number)
 
 
+def chapter_artifacts(book_id: str, project_id: str, number: int, config: Config | None = None) -> dict[str, Any]:
+    """一章各文字階段的中間產物（原著、切對話、改編規劃、劇本、分鏡摘要）。"""
+    from vendor.t2c import workspace as t2c_workspace
+
+    project = open_project(book_id, project_id, config)
+    n = int(number)
+    status = _call(t2c_workspace.chapter_status, project, n)
+    src = _call(t2c_workspace.read_source, project, n)
+    scenes_path = project.scenes_path(n)
+    scenes_exists = scenes_path.is_file()
+    scenes_data = _read_json_file(scenes_path, None) if scenes_exists else None
+    plan_res = _call(t2c_workspace.read_plan, project, n)
+    script_res = _call(t2c_workspace.read_script, project, n)
+    board_res = _call(t2c_workspace.read_storyboard, project, n)
+    board_doc = board_res.get("storyboard") if isinstance(board_res, dict) else None
+    board_pages = (board_doc or {}).get("pages") or []
+    return {
+        "chapter": n,
+        "status": status,
+        "source": src,
+        "annotate": {
+            "exists": scenes_exists,
+            "path": str(scenes_path),
+            "scenes": scenes_data,
+        },
+        "plan": {
+            "exists": plan_res.get("plan") is not None or bool(plan_res.get("raw")),
+            "path": plan_res.get("path", ""),
+            "plan": plan_res.get("plan"),
+            "issues": plan_res.get("issues") or [],
+        },
+        "script": {
+            "exists": bool(script_res.get("exists")),
+            "path": script_res.get("path", ""),
+            "text": script_res.get("text", ""),
+            "pages": script_res.get("pages") or [],
+            "issues": script_res.get("issues") or [],
+        },
+        "storyboard": {
+            "exists": board_doc is not None,
+            "path": board_res.get("path", "") if isinstance(board_res, dict) else "",
+            "pages": len(board_pages),
+            "panels": sum(len(p.get("panels") or []) for p in board_pages),
+            "issues": (board_res.get("issues") or []) if isinstance(board_res, dict) else [],
+        },
+    }
+
+
 def save_source(book_id: str, project_id: str, number: int, text: str, config: Config | None = None) -> dict[str, Any]:
     """介面改過的原著正文寫回 source/chNNN.txt。"""
     from vendor.t2c import workspace as t2c_workspace
@@ -1336,11 +1460,71 @@ def save_source(book_id: str, project_id: str, number: int, text: str, config: C
 
 
 def storyboard(book_id: str, project_id: str, number: int, config: Config | None = None) -> dict[str, Any]:
-    """讀分鏡。"""
+    """讀分鏡與可用版型清單（供分鏡頁直接改版型與編輯）。"""
     from vendor.t2c import workspace as t2c_workspace
 
     project = open_project(book_id, project_id, config)
-    return {"storyboard": _call(t2c_workspace.read_storyboard, project, number)}
+    board_res = _call(t2c_workspace.read_storyboard, project, number)
+    pages_data = _call(project.pages)
+    return {
+        "storyboard": board_res,
+        "page": pages_data.get("page") or {"width_mm": 182, "height_mm": 257},
+        "templates": pages_data.get("templates") or {},
+        "custom_templates": sorted(_call(project.layout_info).get("templates") or []),   # 專案自訂的（分鏡版型頁存的）
+        "characters": [{"id": cid, "name": ch.get("name", cid)} for cid, ch in project.characters.items()],
+        "locations": [{"id": lid, "name": loc.get("name", lid)} for lid, loc in project.locations.items()],
+    }
+
+
+# ---------------------------------------------------------------- 分鏡版型庫（t2c 1.19.0）
+# 薄包裝 vendor/t2c/workspace 的四個函式：自訂版型存在漫畫專案的 layouts/custom.json，
+# project.yaml 用 layout（mode: merge）疊在內建模板上，分鏡分頁的模板下拉就看得到。
+
+
+def layouts(book_id: str, project_id: str, config: Config | None = None) -> dict[str, Any]:
+    """分鏡版型頁：內建＋專案自訂的模板、頁面比例、各模板用在哪幾頁。"""
+    from vendor.t2c import workspace as t2c_workspace
+
+    return _call(t2c_workspace.layout_library, open_project(book_id, project_id, config))
+
+
+def layouts_check(book_id: str, project_id: str, text: Any, config: Config | None = None) -> dict[str, Any]:
+    """只檢查不存檔：貼上或匯入的 JSON → 模板列（給預覽）、提醒、和誰同名。"""
+    from vendor.t2c import workspace as t2c_workspace
+
+    return _call(t2c_workspace.check_custom_templates, open_project(book_id, project_id, config), text)
+
+
+def layouts_save(book_id: str, project_id: str, text: Any, overwrite_builtin: bool = False,
+                 config: Config | None = None) -> dict[str, Any]:
+    """存進專案的版型檔；回傳存檔結果＋最新的版型庫。"""
+    from vendor.t2c import workspace as t2c_workspace
+
+    project = open_project(book_id, project_id, config)
+    _config(config).assert_writable(Path(project.root) / "layouts")   # 寫 layouts/custom.json 與 project.yaml 前先過守門
+    out = _call(t2c_workspace.save_custom_templates, project, text, overwrite_builtin=bool(overwrite_builtin))
+    out["library"] = layouts(book_id, project_id, config)
+    return out
+
+
+def layouts_delete(book_id: str, project_id: str, keys: Any, config: Config | None = None) -> dict[str, Any]:
+    """刪掉專案自訂模板（還有分鏡在用的不刪）；回傳結果＋最新的版型庫。"""
+    from vendor.t2c import workspace as t2c_workspace
+
+    project = open_project(book_id, project_id, config)
+    _config(config).assert_writable(Path(project.root) / "layouts")   # 寫 layouts/custom.json 與 project.yaml 前先過守門
+    out = _call(t2c_workspace.delete_custom_templates, project, keys)
+    out["library"] = layouts(book_id, project_id, config)
+    return out
+
+
+def save_storyboard(book_id: str, project_id: str, number: int, doc: Any, config: Config | None = None) -> dict[str, Any]:
+    """儲存介面修改後的分鏡（改版型、回憶黑底、鏡頭、畫面、台詞等）。"""
+    from vendor.t2c import workspace as t2c_workspace
+
+    project = open_project(book_id, project_id, config)
+    path, board, issues = _call(t2c_workspace.save_storyboard, project, number, doc)
+    return {"chapter": int(number), "path": str(path), "storyboard": board, "issues": issues}
 
 
 def compile_panel(book_id: str, project_id: str, number: int, panel_id: str, config: Config | None = None) -> dict[str, Any]:
@@ -1351,12 +1535,72 @@ def compile_panel(book_id: str, project_id: str, number: int, panel_id: str, con
     return _call(t2c_workspace.compile_one, project, number, panel_id)
 
 
-def panels(book_id: str, project_id: str, number: int, config: Config | None = None) -> dict[str, Any]:
-    """每一格的候選圖與選圖。"""
+def panels(book_id: str, project_id: str, number: int, config: Config | None = None,
+           profile: str | None = None) -> dict[str, Any]:
+    """每一格的候選圖與選圖，加上出圖分頁要的 profile／出圖預設清單（照 t2c 的 /api/chapter/panels）。
+
+    profile 指定時，presets／default_preset 換成那一組的（介面臨時換 profile 用）；
+    project_profile 仍是這個專案的預設（project.yaml 的 comfy_profile → config.yaml 的 default_profile）。
+    """
     from vendor.t2c import workspace as t2c_workspace
 
     project = open_project(book_id, project_id, config)
-    return _call(t2c_workspace.panels_status, project, number)   # 它本身就是 {"panels": [...], "pages": ...}
+    data = _call(t2c_workspace.panels_status, project, number)   # 它本身就是 {"panels": [...], "pages": ...}
+    data.update(render_options(book_id, project_id, profile=profile, config=config, project=project))
+    data["candidates"] = _project_candidates(project)    # 候選張數欄位的提示值（照 t2c 1.19.1）
+    return data
+
+
+def _project_candidates(project: Any) -> int:
+    """project.yaml 的 candidates（每格候選張數）：沒寫或寫壞＝1，夾到 1–12（和 t2c 同一個規則）。"""
+    try:
+        value = int(project.config.get("candidates") or 1)
+    except (TypeError, ValueError):
+        value = 1
+    return max(1, min(value, 12))
+
+
+def render_options(book_id: str, project_id: str, profile: str | None = None, config: Config | None = None,
+                   project: Any = None) -> dict[str, Any]:
+    """出圖分頁的下拉選單：profiles（[{name, kind, unet}]）、這一組的 presets 與 default_preset。
+
+    設定壞掉時回空清單，不讓出圖分頁整頁打不開（出圖時才會報錯）。指定了不存在的 profile 丟 ComicError。
+    """
+    from vendor.t2c import comfy as t2c_comfy
+
+    project = project if project is not None else open_project(book_id, project_id, config)
+    cfg = comic_cfg(config, read_settings(book_id, project_id, config))
+    wanted = str(profile or "").strip()
+    try:
+        chapter_profile = t2c_comfy.resolve_profile(cfg, project_config=project.config)
+    except t2c_comfy.ComfyError:
+        chapter_profile = None
+    viewed = chapter_profile
+    if wanted:
+        try:
+            viewed = t2c_comfy.resolve_profile(cfg, name=wanted)
+        except t2c_comfy.ComfyError as error:
+            raise ComicError(str(error)) from error
+    try:
+        names = list(t2c_comfy.profile_table(cfg)) or [t2c_comfy.LEGACY_PROFILE]
+    except t2c_comfy.ComfyError:
+        names = []
+    info = []
+    for name in names:
+        try:
+            prof = t2c_comfy.resolve_profile(cfg, name=name)
+        except t2c_comfy.ComfyError:
+            info.append({"name": name, "kind": "", "unet": ""})
+            continue
+        info.append({"name": name, "kind": prof["kind"], "unet": (prof.get("models") or {}).get("unet", "")})
+    presets = list((viewed or {}).get("presets") or [])
+    return {
+        "profiles": info,
+        "project_profile": chapter_profile["name"] if chapter_profile else "",
+        "profile": viewed["name"] if viewed else "",
+        "presets": presets,
+        "default_preset": (viewed or {}).get("default_preset") or "",
+    }
 
 
 def pick(book_id: str, project_id: str, number: int, panel_id: str, image: str | None = None,
@@ -1442,13 +1686,20 @@ def export_file(book_id: str, project_id: str, number: int, kind: str,
     numbered = [(index, path) for index, path in enumerate(files, 1)]
     return _call(t2c_export.build_cbz, numbered, out_dir / (stem + ".cbz"), meta)
 
+_COMPOSE_FINISH_LOCK = __import__("threading").Lock()
+
+
 def compose_pages(book_id: str, project_id: str, number: int, *, config: Config | None = None) -> dict[str, Any]:
-    """組版＋嵌字 → pages/<chapter>/pNNN.png。"""
+    """組版＋嵌字 → pages/<chapter>/pNNN.png（若專案有設定 finish，於每格縮放後、疊字前套用色表或網點）。"""
+    from . import comic_finish
     from vendor.t2c import compose as t2c_compose
     from vendor.t2c import letter as t2c_letter
 
     project = open_project(book_id, project_id, config)
-    cfg = comic_cfg(config, read_settings(book_id, project_id, config))
+    proj_settings = read_settings(book_id, project_id, config)
+    cfg = comic_cfg(config, proj_settings)
+    finish = proj_settings.get("finish") or comic_finish.default_finish()
+    use_finish = finish.get("mode") in ("screentone", "palette") and float(finish.get("blend", 1.0)) > 0.0
     try:
         storyboard = project.load_storyboard(number)
         lettering = lettering_settings(cfg.get("lettering"))
@@ -1457,8 +1708,23 @@ def compose_pages(book_id: str, project_id: str, number: int, *, config: Config 
         pages_data = project.pages()
     except Exception as error:  # noqa: BLE001 — 這幾個錯誤的訊息本來就是給人看的
         raise ComicError(str(error)) from error
-    written, warnings = _call(t2c_compose.compose_chapter, project, number, storyboard, pages_data,
-                              picks=picks, lettering=lettering, letters=letters)
+    if not use_finish:
+        written, warnings = _call(t2c_compose.compose_chapter, project, number, storyboard, pages_data,
+                                  picks=picks, lettering=lettering, letters=letters)
+    else:
+        with _COMPOSE_FINISH_LOCK:
+            orig_crop = t2c_compose.crop_cover
+
+            def _crop_with_finish(image, size, focus=(0.5, 0.5), zoom=1.0):
+                tile = orig_crop(image, size, focus, zoom)
+                return comic_finish.apply_finish(tile, finish)
+
+            t2c_compose.crop_cover = _crop_with_finish
+            try:
+                written, warnings = _call(t2c_compose.compose_chapter, project, number, storyboard, pages_data,
+                                          picks=picks, gray=False, lettering=lettering, letters=letters)
+            finally:
+                t2c_compose.crop_cover = orig_crop
     return {"chapter": int(number), "pages": [path.name for _, path in written], "warnings": list(warnings)}
 
 

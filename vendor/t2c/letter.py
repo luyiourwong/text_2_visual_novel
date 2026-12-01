@@ -17,7 +17,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
-from . import compose, layout
+from . import compose, layout, qa
 
 LETTERS_VERSION = 1
 KINDS = ("speech", "thought", "shout", "whisper", "radio", "narration")
@@ -778,6 +778,15 @@ def _place(kind, rx, ry, anchor, rect, margin, faces, bodies, placed, cell, obje
     return best[1], best[2], best[3]
 
 
+def _qa_data(project, chapter):
+    """自動校對結果（V6）；檔案壞掉不擋嵌字，當作沒有。"""
+    try:
+        data = qa.load(project, chapter)
+    except qa.QaError:
+        return None
+    return data if data.get("images") else None
+
+
 def plan_page(project, chapter, page, pages_data, picks, letters, settings):
     """算出一頁所有對話框與狀聲詞的位置。回傳可以轉 JSON 的 dict（座標都是整頁像素）：
     {"page", "size", "dpi", "warnings", "panels": [{"id", "slot", "rect", "window", "faces", "faces_auto",
@@ -789,6 +798,7 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
     frame = int(cfg.get("frame_px", 0))
     sfx_overlay = project.config.get("sfx_mode", "overlay") == "overlay"
     infos, _ = compose.page_panels(project, chapter, page, pages_data, picks)   # 警告已由組版回報
+    qa_data = _qa_data(project, chapter)          # V6a：偵測到的臉框（build/qa/chNNN.json；沒有就是 None）
     result = {"page": int(page["page"]), "size": list(layout.page_size(cfg)), "dpi": dpi, "warnings": [], "panels": []}
     warn = result["warnings"].append
 
@@ -799,16 +809,25 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
         for entry in panel.get("characters") or []:
             box = map_box(layout.check_box(entry.get("box", [0.25, 0.1, 0.75, 1])), window)
             chars[entry.get("id")] = _box_px(box, rect) if box else None
-        if tweak["faces"] is not None:
-            faces = [_box_px(box, rect) for box in tweak["faces"]]
+        detected = None
+        if tweak["faces"] is None and qa_data is not None:
+            found = qa.faces_for(qa_data, info.get("source"))
+            if found is not None:                     # 偵測到的框是相對於原圖：照裁切窗換成格子比例
+                detected = [_box_px(m, rect) for m in (map_box(box, window) for box in found) if m]
+        if tweak["faces"] is not None or detected is not None:
+            faces = detected if tweak["faces"] is None else [_box_px(box, rect) for box in tweak["faces"]]
             face_of = {}
             for cid, body in chars.items():           # 說話者的臉＝中心落在角色框裡、最上面的那個臉框
                 inside = [f for f in faces if body and body[0] <= (f[0] + f[2]) / 2 <= body[2]
                           and body[1] - 0.1 * (body[3] - body[1]) <= (f[1] + f[3]) / 2 <= body[3]]
                 face_of[cid] = min(inside, key=lambda f: f[1]) if inside else None
+                if face_of[cid] is None and detected is not None and body:
+                    face_of[cid] = estimate_face(body, panel.get("shot"))   # 偵測不到（背影、遮住）：尾巴照推估，但不當作要避開的臉
+            source_kind = "manual" if tweak["faces"] is not None else "detected"
         else:
             face_of = {cid: estimate_face(body, panel.get("shot")) if body else None for cid, body in chars.items()}
             faces = [f for f in face_of.values() if f]
+            source_kind = "estimate"
         bodies = [b for b in chars.values() if b]
         objects = []
         for obj in panel.get("objects") or []:
@@ -822,6 +841,7 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
             clip_poly = layout.inset_polygon([tuple(p) for p in info["poly"]], [frame] * len(info["poly"]))
         out = {"id": info["id"], "slot": info["slot"], "rect": list(rect), "window": window,
                "faces": [[round(v, 1) for v in f] for f in faces], "faces_auto": tweak["faces"] is None,
+               "faces_source": source_kind,
                "bubbles": [], "sfx": []}
         if poly:
             out["poly"] = [[round(x, 1), round(y, 1)] for x, y in clip_poly]

@@ -22,7 +22,8 @@ def _write_dicts(tmp_path):
     zh.write_text(
         "long_hair,0,長髮|長頭髮\n"
         "blue_eyes,0,藍眼|藍眼睛\n"
-        "witch_hat,0,魔女帽|巫師帽\n",
+        "witch_hat,0,魔女帽|巫師帽\n"
+        "wlop,1,王凌|鬼刀畫師\n",
         encoding="utf-8",
     )
     return str(en), str(zh)
@@ -52,6 +53,14 @@ def test_suggest_tags_english_alias_artist_and_chinese(tmp_path):
     r_zh = tagcomplete.suggest_tags("魔女", en, zh)
     assert r_zh["items"][0]["tag"] == "witch hat"
     assert r_zh["items"][0]["zh"] == "魔女帽"
+
+    # 中文反查畫師（分類 1，自動補 @）
+    r_zh_artist = tagcomplete.suggest_tags("王凌", en, zh)
+    assert r_zh_artist["items"][0]["tag"] == "wlop"
+    assert r_zh_artist["items"][0]["insert"] == "@wlop"
+    assert r_zh_artist["items"][0]["cat"] == "1"
+    r_zh_artist_at = tagcomplete.suggest_tags("@鬼刀", en, zh)
+    assert r_zh_artist_at["items"][0]["insert"] == "@wlop"
 
     # 無字典
     assert tagcomplete.suggest_tags("long", "", "") == {"items": [], "has_dict": False}

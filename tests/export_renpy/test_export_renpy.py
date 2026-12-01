@@ -308,11 +308,12 @@ def test_sample_book_gold_chapter_one_exports_cleanly(tmp_path):
     result = export_book(config, "sample_book", [1], renpy, placeholders=True)
     assert [i for i in result.preflight if i["level"] == "error"] == []
     text = (renpy / "game/vn_ch001.rpy").read_text(encoding="utf-8")
-    assert text.count("\n    jump ") == 4 and text.count("# p") == 82 + 33
+    # 黃金集 2026-11 補了 5 句對白後的旁白尾巴（p18、p20、p24、p30、p32，「不刪旁白」規則），所以多 5 行
+    assert text.count("\n    jump ") == 4 and text.count("# p") == 82 + 33 + 5
     assert 'label ch001_sc04:' in text and text.rstrip().endswith("jump vn_end")
     source = json.loads((REPO / "works/sample_book/gold/ch001.json").read_text(encoding="utf-8"))
     spoken = [l["text"] for s in source["scenes"] for l in s["lines"] if "text" in l]
-    assert len(spoken) == 115 and all(t.replace('"', '\\"') in text or escape_text(t) in text for t in spoken)
+    assert len(spoken) == 115 + 5 and all(t.replace('"', '\\"') in text or escape_text(t) in text for t in spoken)
 
 
 def test_expression_falls_back_to_neutral_sprite_and_side_headshot():

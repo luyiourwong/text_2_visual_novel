@@ -176,6 +176,18 @@ def resolve_profile(cfg, name=None, project_config=None):
     picked = picked or default_profile_name(cfg)
     comfy_cfg = _comfy(cfg)
     base_url = str(comfy_cfg.get("url") or "http://127.0.0.1:8188")
+    def _merge_project_loras(base_loras):
+        if not isinstance(project_config, dict):
+            return base_loras
+        raw_proj = project_config.get("loras")
+        if raw_proj is None:
+            return base_loras
+        proj_loras = _loras(raw_proj, "project.yaml 的 loras")
+        mode = str(project_config.get("lora_mode") or "append").strip().lower()
+        if mode == "replace":
+            return proj_loras
+        return list(base_loras) + list(proj_loras)
+
     if not table:
         if picked != LEGACY_PROFILE:
             raise ComfyError("找不到出圖 profile「%s」：config.json 沒有 comfy.profiles（舊設定只有一組 moss；"
@@ -185,7 +197,7 @@ def resolve_profile(cfg, name=None, project_config=None):
                 "workflow": _workflow_file(cfg, comfy_cfg.get("workflow"), "moss", picked),
                 "models": _models(comfy_cfg.get("models"), "config.json 的 comfy.models"),
                 "presets": presets, "default_preset": str(comfy_cfg.get("default_preset") or "") or None,
-                "negative": "", "loras": [], "base_url": base_url}
+                "negative": "", "loras": _merge_project_loras([]), "base_url": base_url}
     if picked not in table:
         raise ComfyError("找不到出圖 profile「%s」（config.json 的 comfy.profiles 有：%s；"
                          "用 comfy.default_profile 或 project.yaml 的 comfy_profile 指定）" % (picked, "、".join(table) or "無"))
@@ -198,13 +210,14 @@ def resolve_profile(cfg, name=None, project_config=None):
     negative = entry.get("negative", "")
     if negative is not None and not isinstance(negative, str):
         raise ComfyError("config.json 的 comfy.profiles.%s.negative 要是字串" % picked)
+    base_loras = _loras(entry.get("loras"), "config.json 的 comfy.profiles.%s.loras" % picked)
     return {"name": picked, "kind": kind,
             "workflow": _workflow_file(cfg, entry.get("workflow"), kind, picked),
             "models": _models(entry.get("models"), "config.json 的 comfy.profiles.%s.models" % picked),
             "presets": _presets(entry.get("presets"), "config.json 的 comfy.profiles.%s.presets" % picked),
             "default_preset": str(entry.get("default_preset") or "") or None,
             "negative": negative or "",
-            "loras": _loras(entry.get("loras"), "config.json 的 comfy.profiles.%s.loras" % picked),
+            "loras": _merge_project_loras(base_loras),
             "base_url": base_url}
 
 
@@ -347,12 +360,19 @@ def render_name(panel_id, seed, preset_name=None, default_preset=None, profile_n
     return name + ".png"
 
 
+def _opener(url):
+    host = urllib.parse.urlparse(url).hostname or ""
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener()
+
+
 def _req(base, path, data=None, timeout=30, raw=False):
     url = base.rstrip("/") + path
     body = None if data is None else json.dumps(data).encode("utf-8")
     request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"} if body else {})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _opener(url).open(request, timeout=timeout) as response:
             payload = response.read()
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", "replace")[:800]

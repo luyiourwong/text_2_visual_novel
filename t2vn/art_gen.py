@@ -188,14 +188,20 @@ def _card_expressions(work: Path) -> dict[str, list[str]]:
 
 
 def refresh_manifest(config: Any, work: Path, book_id: str, lang: str = "zh-TW") -> dict[str, Any]:
-    """重新掃描場景並與既有 manifest 合併（保留進度），寫回 ``manifest.json``。"""
+    """重新掃描場景並與既有 manifest 合併（保留進度），寫回 ``manifest.json``。
+
+    尚未跑 VN 標註（還沒有 ``scenes/`` 或 ``gold/``）時，只要已有角色表（``cast.json``）或外型卡，
+    仍會建立角色頭像／立繪清單，讓「角色與外觀」頁可以直接出圖。
+    """
     docs = load_scene_docs(work)
-    if not docs:
-        raise ArtGenError("no scenes/ or gold/ chapter files found")
     cast = _read_json(work / "cast.json", {})
+    card_exprs = _card_expressions(work)
+    has_chars = isinstance(cast, dict) and bool(cast.get("characters"))
+    if not docs and not has_chars and not card_exprs:
+        raise ArtGenError("no scenes/ or gold/ chapter files found")
     style = _read_json(work / "prototype" / "style.json", None)
-    needs = collect_needs(docs, cast, style, lang)
-    needs += character_assets.character_needs(cast, lang, {n["asset_id"] for n in needs}, _card_expressions(work))
+    needs = collect_needs(docs, cast, style, lang) if docs else []
+    needs += character_assets.character_needs(cast, lang, {n["asset_id"] for n in needs}, card_exprs)
     needs += asset_manifest.title_needs(lang, {n["asset_id"] for n in needs})
     manifest = build_manifest(book_id, needs, load_manifest(work))
     wanted = {n["asset_id"] for n in needs}

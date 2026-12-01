@@ -15,8 +15,10 @@
   不搬 t2c/web/、app.py、server/（宿主有自己的前端與任務層，見 D7）。
 - 複製的是 **commit 的內容**，不是工作區：來源如果有未提交的修改，照樣只搬最後一次提交，
   這樣 VENDORED.md 的雜湊在任何機器上都重現得出來（換行不會因為 autocrlf 而變）。
+  版本號、檔案清單（git ls-tree）、檔案內容（git show）都取自同一個 commit；
+  commit 裡找不到的檔案直接報錯停下，不退回工作區（2026-12-01 曾因此混進未提交的檔案）。
 - VENDORED.md 由這支程式產生。內容沒變就不重寫，所以第二次跑必須零 diff。
-- 預設來源是專案資料夾旁邊的 dev/text2comics；別的機器用 --src 或環境變數 T2C_SOURCE。
+- 預設來源是專案資料夾旁邊的 text2comics；別的機器用 --src 或環境變數 T2C_SOURCE。
 """
 from __future__ import annotations
 
@@ -32,35 +34,16 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 DEST = REPO / "vendor" / "t2c"
 VENDORED_MD = DEST / "VENDORED.md"
-DEFAULT_SRC = REPO.parent / "dev" / "text2comics"
+DEFAULT_SRC = REPO.parent / "text2comics"
 NL = chr(10)
 
 # (來源資料夾, 目的資料夾)；目的以 vendor/t2c 為根
 COPY_DIRS = [("t2c", ".")]
 # (來源檔案, 目的檔案)
-COPY_FILES = [("config.example.json", "default_config.json"), ("LICENSE", "LICENSE")]
+COPY_FILES = [("config.example.json", "default_config.json"), ("LICENSE", "LICENSE"),
+              # V6a 臉框偵測（選用，onnxruntime＋numpy）：只用標準函式庫與 PIL，不匯入 t2c，放在 vendor/t2c/extra/
+              ("t2c_extra/__init__.py", "extra/__init__.py"), ("t2c_extra/face_detect.py", "extra/face_detect.py")]
 SKIP_PARTS = {"__pycache__", ".pytest_cache"}
-
-
-def source_plan(src: Path) -> dict[str, tuple[Path, str]]:
-    """目的相對路徑（posix）→ (來源檔案, 來源 repo 內的相對路徑)。"""
-    plan: dict[str, tuple[Path, str]] = {}
-    for src_rel, dest_rel in COPY_DIRS:
-        base = src / src_rel
-        if not base.is_dir():
-            raise SystemExit("error: 找不到來源資料夾 %s（用 --src 指定 text2comics）" % base)
-        for path in sorted(base.rglob("*")):
-            if not path.is_file() or any(part in SKIP_PARTS for part in path.parts):
-                continue
-            rel = path.relative_to(base).as_posix()
-            repo_rel = (Path(src_rel) / rel).as_posix()
-            plan[(Path(dest_rel) / rel).as_posix()] = (path, repo_rel)
-    for src_rel, dest_rel in COPY_FILES:
-        path = src / src_rel
-        if not path.is_file():
-            raise SystemExit("error: 找不到來源檔案 %s" % path)
-        plan[dest_rel] = (path, src_rel)
-    return plan
 
 
 def _git(src: Path, *args: str) -> str:
@@ -71,13 +54,49 @@ def _git(src: Path, *args: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def _content(src: Path, head: str, path: Path, repo_rel: str) -> bytes:
-    """檔案內容以 commit 為準；不是 git 工作區才退回讀工作區的檔案。"""
+def _not_committed(repo_rel: str, head: str) -> SystemExit:
+    return SystemExit("error: %s 不在 commit %s（還沒提交？）" % (repo_rel, head[:12]))
+
+
+def source_plan(src: Path, head: str = "") -> dict[str, str]:
+    """目的相對路徑（posix）→ 來源 repo 內的相對路徑。
+
+    有 commit 時，檔案清單取自 ``git ls-tree <head>``，工作區多出來的檔（未追蹤、未提交）
+    一律不算；不是 git 工作區才退回掃工作區。
+    """
+    plan: dict[str, str] = {}
+    for src_rel, dest_rel in COPY_DIRS:
+        if head:
+            listed = _git(src, "ls-tree", "-r", "--name-only", head, "--", src_rel)
+            names = [line for line in listed.splitlines() if line.strip()]
+            if not names:
+                raise SystemExit("error: commit %s 裡沒有 %s/（用 --src 指定 text2comics）" % (head[:12], src_rel))
+            repo_rels = sorted(names)
+        else:
+            base = src / src_rel
+            if not base.is_dir():
+                raise SystemExit("error: 找不到來源資料夾 %s（用 --src 指定 text2comics）" % base)
+            repo_rels = [path.relative_to(src).as_posix() for path in sorted(base.rglob("*")) if path.is_file()]
+        for repo_rel in repo_rels:
+            if any(part in SKIP_PARTS for part in repo_rel.split("/")):
+                continue
+            rel = repo_rel[len(src_rel) + 1:] if src_rel != "." else repo_rel
+            plan[(Path(dest_rel) / rel).as_posix()] = repo_rel
+    for src_rel, dest_rel in COPY_FILES:
+        if not head and not (src / src_rel).is_file():
+            raise SystemExit("error: 找不到來源檔案 %s" % (src / src_rel))
+        plan[dest_rel] = src_rel
+    return plan
+
+
+def _content(src: Path, head: str, repo_rel: str) -> bytes:
+    """有 commit 時內容只取自該 commit，找不到就停下，不退回工作區；不是 git 工作區才讀工作區的檔案。"""
     if head:
         done = subprocess.run(["git", "-C", str(src), "show", "%s:%s" % (head, repo_rel)], capture_output=True)
-        if done.returncode == 0:
-            return done.stdout
-    return path.read_bytes()
+        if done.returncode != 0:
+            raise _not_committed(repo_rel, head)
+        return done.stdout
+    return (src / repo_rel).read_bytes()
 
 
 def _sha256(data: bytes) -> str:
@@ -90,32 +109,38 @@ def _dir_digest(rows: list[tuple[str, str]]) -> str:
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-def source_meta(src: Path, head: str) -> dict[str, str]:
-    version = ""
-    init_py = src / "t2c" / "__init__.py"
-    if init_py.is_file():
-        try:
-            for node in ast.parse(init_py.read_text(encoding="utf-8")).body:
-                if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "__version__" for t in node.targets):
-                    version = str(getattr(node.value, "value", "") or "")
-        except SyntaxError:
-            version = ""
+def _version(init_py: bytes | None) -> str:
+    """從 t2c/__init__.py 的內容（取自同一個 commit）讀 ``__version__``。"""
+    if not init_py:
+        return ""
+    try:
+        for node in ast.parse(init_py.decode("utf-8")).body:
+            if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "__version__" for t in node.targets):
+                return str(getattr(node.value, "value", "") or "")
+    except (SyntaxError, UnicodeDecodeError):
+        return ""
+    return ""
+
+
+def source_meta(src: Path, head: str, init_py: bytes | None = None) -> dict[str, str]:
+    """``init_py`` 是要搬的那份 t2c/__init__.py 內容：版本號跟檔案取自同一個 commit，不讀工作區。"""
+    version = _version(init_py)
     dirty = _git(src, "status", "--porcelain", "--", "t2c", *[rel for rel, _ in COPY_FILES])
     return {
         "path": str(src),
         "commit": head or "(不是 git 工作區，改讀工作區的檔案)",
-        "date": _git(src, "log", "-1", "--format=%cs") or "(未知)",
+        "date": (_git(src, "log", "-1", "--format=%cs", head) if head else "") or "(未知)",
         "version": version or "(未標版本)",
         "dirty": ("有未提交的修改（這次只搬 %s 的內容）" % head[:12]) if dirty else "無",
     }
 
 
-def _summary(path: Path) -> str:
-    """表格的說明欄：模組 docstring 的第一行，讀不到就寫常數。"""
-    if path.suffix != ".py":
-        return "出圖設定範本" if path.name == "default_config.json" else "授權全文"
+def _summary(rel: str, data: bytes) -> str:
+    """表格的說明欄：模組 docstring 的第一行（取自要搬的內容），讀不到就寫常數。"""
+    if not rel.endswith(".py"):
+        return "出圖設定範本" if rel == "default_config.json" else "授權全文"
     try:
-        doc = ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))) or ""
+        doc = ast.get_docstring(ast.parse(data.decode("utf-8"))) or ""
     except (SyntaxError, UnicodeDecodeError):
         return "(原始碼讀不到)"
     first = doc.strip().splitlines()[0].strip() if doc.strip() else ""
@@ -130,7 +155,7 @@ def _origin(rel: str) -> str:
     return "t2c/%s" % rel
 
 
-def render_vendored(plan: dict[str, tuple[Path, str]], meta: dict[str, str], rows: list[tuple[str, str]]) -> str:
+def render_vendored(contents: dict[str, bytes], meta: dict[str, str], rows: list[tuple[str, str]]) -> str:
     root_rows = [(rel, sha) for rel, sha in sorted(rows) if "/" not in rel]
     data_rows = [(rel, sha) for rel, sha in sorted(rows) if "/" in rel]
     lines = [
@@ -158,7 +183,7 @@ def render_vendored(plan: dict[str, tuple[Path, str]], meta: dict[str, str], row
         "|---|---|---|---|---|",
     ]
     for rel, sha in root_rows:
-        lines.append("| `%s` | `%s` | `%s` | %s | 無 |" % (rel, _origin(rel), sha, _summary(plan[rel][0])))
+        lines.append("| `%s` | `%s` | `%s` | %s | 無 |" % (rel, _origin(rel), sha, _summary(rel, contents[rel])))
     lines += [
         "",
         "## 資料檔",
@@ -202,14 +227,14 @@ def main(argv: list[str] | None = None) -> int:
     sys.stderr.reconfigure(encoding="utf-8")
 
     src = Path(args.src)
-    plan = source_plan(src)
     head = _git(src, "rev-parse", "HEAD")
+    plan = source_plan(src, head)
 
     contents: dict[str, bytes] = {}
-    for rel, (path, repo_rel) in sorted(plan.items()):
-        data = _content(src, head, path, repo_rel)
+    for rel, repo_rel in sorted(plan.items()):
+        data = _content(src, head, repo_rel)
         if rel == "default_config.json" and data[:3] == codecs.BOM_UTF8:
-            print("error: %s 帶 UTF-8 BOM，json.loads 會炸在第一個字元" % path, file=sys.stderr)
+            print("error: %s 帶 UTF-8 BOM，json.loads 會炸在第一個字元" % repo_rel, file=sys.stderr)
             return 2
         contents[rel] = data
 
@@ -233,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
                 stale.append(rel)
 
     rows = [(rel, _sha256(data)) for rel, data in contents.items()]
-    text = render_vendored(plan, source_meta(src, head), rows)
+    text = render_vendored(contents, source_meta(src, head, contents.get("__init__.py")), rows)
     md_changed = not VENDORED_MD.is_file() or VENDORED_MD.read_text(encoding="utf-8") != text
 
     if args.check:
