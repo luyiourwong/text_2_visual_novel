@@ -11,5 +11,7 @@ opencc-python-reimplemented>=0.1.7
 # S5 Ren'Py 匯出周邊工具（字型 subset、佔位素材）
 fonttools>=4.40
 Pillow>=10
+# 漫畫組版後處理：網點與限定色表（t2vn/comic_finish.py）
+numpy>=1.24
 # 畫風庫匯入（讀 .xlsx）
 openpyxl>=3.1

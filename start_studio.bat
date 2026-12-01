@@ -24,7 +24,7 @@ set "NEED=0"
 if not exist "%STAMP%" set "NEED=1"
 if exist "%STAMP%" fc /b requirements.txt "%STAMP%" >nul 2>&1
 if errorlevel 1 set "NEED=1"
-"%PY%" -c "import fastapi, uvicorn, yaml, jsonschema, PIL, openpyxl, fontTools" >nul 2>&1
+"%PY%" -c "import fastapi, uvicorn, yaml, jsonschema, PIL, openpyxl, fontTools, numpy" >nul 2>&1
 if errorlevel 1 set "NEED=1"
 if "%NEED%"=="1" (
   echo [setup] installing dependencies from requirements.txt ...
