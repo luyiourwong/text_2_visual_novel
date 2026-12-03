@@ -2342,39 +2342,81 @@ const legacyComicPage = async (ctx) => {
 };
 
 /* ---- 漫畫已移到 Manga Studio：轉移說明＋舊版開關（features.legacy_comic） ---- */
+// 私有版顯示本機搬移指令與資料夾；公開版（tools/export_public.py 會把這行改成 "public"）只連到 MS 的 GitHub。
+const COMIC_EDITION = "public";
+const MS_GITHUB = "https://github.com/yamasoo/manga-studio";
+const MS_MIGRATE_DOC = MS_GITHUB + "#從-t2vn-搬舊漫畫專案";
+
 async function renderComicMove(ctx, st) {
   const bookId = ctx.params.id;
-  ctx.crumbs([{ label: "書架", href: "#/" }, { label: bookId, href: `#/book/${bookId}` }, { label: "漫畫轉移到 Manga Studio" }]);
+  ctx.crumbs([{ label: "書架", href: "#/" }, { label: bookId, href: `#/book/${bookId}` }, { label: "漫畫" }]);
   const comic = await FE.api(`/api/books/${bookId}/comic`).catch(() => ({ projects: [] }));
+  const isPublic = COMIC_EDITION === "public";
   const legacy = Boolean((st.features || {}).legacy_comic);
   const msUrl = (st.suite || {}).ms_url || "";
   const worksDir = (st.paths || {}).works_dir || "";
-  const sep = worksDir.includes("\\") ? "\\" : "/";
-  const folderOf = (pid) => [worksDir, bookId, "comic", pid].join(sep);
-  const projects = (comic && comic.projects) || [];
+  const projects = ((comic && comic.projects) || []).filter((p) => !p.broken);
   const copy = (text) => {
     if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast("已複製", "ok"), () => toast(text));
     else toast(text);
   };
-  const codeBox = (text) => h("div", { class: "row", style: "align-items:flex-start;gap:8px" },
-    h("pre", { class: "small", style: "white-space:pre-wrap;flex:1;margin:0" }, text),
-    h("button", { class: "sm", onclick: () => copy(text) }, "複製"));
+  const link = (href, label, cls) => h("a", { class: cls || "btn", href, target: "_blank", rel: "noopener" }, label);
 
-  const msBtn = msUrl
-    ? h("a", { class: "btn btn-primary", href: msUrl + "/", target: "manga_studio", rel: "noopener" }, "開啟 Manga Studio ↗")
-    : h("span", { class: "small muted" }, "（用 t2x-suite 啟動時這裡會出現 Manga Studio 的連結；單獨啟動請直接開 Manga Studio，預設 http://127.0.0.1:8010）");
+  // ---- 開頭：一句話＋按鈕
+  const head = h("div", { class: "card stack" },
+    h("h1", { style: "margin:0" }, "漫畫已移到 Manga Studio"),
+    h("p", { style: "margin:0" }, "頁漫改編（分鏡、出圖、嵌字、組版輸出）改由 Manga Studio 負責，T2VN 專心做視覺小說。"),
+    h("div", { class: "row wrap", style: "gap:8px" },
+      msUrl ? h("a", { class: "btn btn-primary", href: msUrl + "/", target: "manga_studio", rel: "noopener" }, "開啟 Manga Studio ↗") : "",
+      link(MS_GITHUB, "Manga Studio（GitHub）↗")));
 
-  const table = projects.length
-    ? h("table", {},
-      h("thead", {}, h("tr", {}, ["專案", "T2VN 裡的資料夾（不會被改動）", ""].map((label) => h("th", {}, label)))),
-      h("tbody", {}, projects.map((p) => h("tr", {},
-        h("td", {}, h("strong", {}, p.title || p.project_id), h("div", { class: "small muted" }, `搬過去的 ID：${bookId}-${p.project_id}`)),
-        h("td", { class: "mono small" }, folderOf(p.project_id)),
-        h("td", {}, h("button", { class: "sm", onclick: () => copy(folderOf(p.project_id)) }, "複製路徑"))))))
-    : h("div", { class: "small muted" }, "這本書在 T2VN 裡沒有舊漫畫專案，不用搬。");
+  // ---- 怎麼做新的漫畫
+  const howto = h("div", { class: "card stack" },
+    h("h3", { style: "margin:0" }, "新的漫畫怎麼做"),
+    h("ul", { class: "small", style: "margin:0" },
+      h("li", {}, "在 Manga Studio 選「匯入小說（轉漫畫）→ 從 Novel Studio 匯入」，正文與角色視覺卡直接讀 Novel Studio 書庫。"),
+      h("li", {}, "角色外觀以 Novel Studio 視覺卡為正本；T2VN 外觀卡與 Manga Studio 角色卡各自衍生，彼此不同步。"),
+      h("li", {}, "Manga Studio 另外有漫畫翻譯嵌字與分鏡切格萃取。")));
 
-  const cmdBase = `cd /d E:\\manga-studio\n.venv\\Scripts\\python.exe tools\\import_t2vn_comics.py "${worksDir || "<works_dir>"}" --book ${bookId}`;
+  // ---- 舊專案搬移（沒有舊專案就只留一行）
+  let migrate;
+  if (!projects.length) {
+    migrate = h("div", { class: "card" },
+      h("div", { class: "small muted" }, "這本書在 T2VN 裡沒有舊漫畫專案，不用搬移。"));
+  } else {
+    const list = h("table", {},
+      h("thead", {}, h("tr", {}, ["舊專案", "搬到 MS 後的 ID"].concat(isPublic ? [] : ["T2VN 資料夾", ""]).map((label) => h("th", {}, label)))),
+      h("tbody", {}, projects.map((p) => {
+        const folder = [worksDir, bookId, "comic", p.project_id].join(worksDir.includes("\\") ? "\\" : "/");
+        return h("tr", {},
+          h("td", {}, h("strong", {}, p.title || p.project_id)),
+          h("td", { class: "mono small" }, `${bookId}-${p.project_id}`),
+          isPublic ? "" : h("td", { class: "mono small" }, folder),
+          isPublic ? "" : h("td", {}, h("button", { class: "sm", onclick: () => copy(folder) }, "複製路徑")));
+      })));
+    const steps = isPublic
+      ? h("p", { class: "small", style: "margin:0" },
+        "用 Manga Studio 附的搬移工具 ", h("code", {}, "tools/import_t2vn_comics.py"),
+        " 整份複製過去（含選圖、嵌字、劇本與分鏡），T2VN 的原資料夾不會被改動。用法見 ",
+        link(MS_MIGRATE_DOC, "Manga Studio 的說明 ↗", ""), "。")
+      : (() => {
+        const cmd = (dry) => `cd /d <manga-studio>\n.venv\\Scripts\\python.exe tools\\import_t2vn_comics.py "${worksDir || "<works_dir>"}" --book ${bookId}` + (dry ? " --dry-run" : "");
+        const box = (text) => h("div", { class: "row", style: "align-items:flex-start;gap:8px" },
+          h("pre", { class: "small", style: "white-space:pre-wrap;flex:1;margin:0" }, text),
+          h("button", { class: "sm", onclick: () => copy(text) }, "複製"));
+        return h("div", { class: "stack" },
+          h("div", { class: "small" }, "① 先試跑，只列出會搬哪些："), box(cmd(true)),
+          h("div", { class: "small" }, "② 確認後正式搬："), box(cmd(false)),
+          h("div", { class: "small" }, "③ 到 Manga Studio 打開搬過去的專案，檢查選圖、嵌字與頁面。"));
+      })();
+    migrate = h("div", { class: "card stack" },
+      h("h3", { style: "margin:0" }, `這本書有 ${projects.length} 個舊漫畫專案`),
+      list,
+      steps,
+      h("div", { class: "small muted" }, "搬移是整份複製、可以重跑（已搬過的會略過）；搬完後兩邊各是一份，改一邊不影響另一邊。舊資料夾要不要刪由你決定。"));
+  }
 
+  // ---- 舊版開關
   const toggleBtn = h("button", { class: legacy ? "" : "primary" }, legacy ? "關閉舊版漫畫" : "一鍵啟用舊版漫畫");
   toggleBtn.onclick = async () => {
     const turnOn = !legacy;
@@ -2390,36 +2432,15 @@ async function renderComicMove(ctx, st) {
       fail(error);
     }
   };
+  const toggle = h("div", { class: "card stack" },
+    h("h3", { style: "margin:0" }, "仍要在 T2VN 用舊版漫畫"),
+    h("p", { class: "small", style: "margin:0" }, legacy
+      ? "目前已啟用：左導覽有完整的漫畫分頁，匯入書時可順便建漫畫專案，同步視覺卡時也會更新漫畫角色卡。"
+      : "目前關閉。啟用後左導覽回到完整的漫畫分頁，匯入書時可順便建漫畫專案，同步視覺卡時也會更新漫畫角色卡。"),
+    h("div", { class: "row wrap", style: "gap:8px;align-items:center" }, toggleBtn,
+      h("span", { class: "small muted" }, "也可以在「設定 → 一般與路徑 → 漫畫（舊版）」切換。舊版之後可能移除。")));
 
-  ctx.view(
-    h("h1", {}, "漫畫已移到 Manga Studio"),
-    h("div", { class: "card stack" },
-      h("p", {}, "頁漫改編（分鏡、出圖、嵌字、組版輸出）現在由 Manga Studio（MS）負責，T2VN 專心做視覺小說。"),
-      h("ul", { class: "small" },
-        h("li", {}, "新的漫畫：在 MS 選「匯入小說（轉漫畫）→ 從 Novel Studio 匯入」，正文與角色視覺卡直接讀 Novel Studio 書庫。"),
-        h("li", {}, "角色外觀以 Novel Studio 視覺卡為正本；T2VN 外觀卡與 MS 角色卡各自衍生，彼此不同步。"),
-        h("li", {}, "MS 另外有漫畫翻譯嵌字與分鏡切格萃取，T2VN 沒有。")),
-      h("div", { class: "row" }, msBtn)),
-    h("div", { class: "card stack" },
-      h("h3", { style: "margin:0" }, "把這本書的舊漫畫專案搬到 MS"),
-      h("ol", { class: "small" },
-        h("li", {}, "先試跑（--dry-run），只列出會搬哪些、不寫檔："),
-        codeBox(cmdBase + " --dry-run"),
-        h("li", {}, "確認清單後正式搬："),
-        codeBox(cmdBase),
-        h("li", {}, "到 MS 作品櫃打開搬過去的專案，檢查分鏡、選圖、嵌字與頁面是否都在。"),
-        h("li", {}, "沒問題後再決定要不要刪 T2VN 裡的舊資料夾；工具本身不會刪任何東西。")),
-      h("div", { class: "small muted" },
-        "搬移是整份複製（含 picks 選圖、letters 嵌字、plan、scenes、自訂版型與 settings.json），MS 的專案 ID 是「書 ID-專案 ID」。",
-        "重跑會自動略過已搬過的專案；拿掉 --book 就是整個 works 資料夾一起搬。"),
-      table),
-    h("div", { class: "card stack" },
-      h("h3", { style: "margin:0" }, "仍要在 T2VN 使用舊版漫畫？"),
-      h("p", { class: "small" }, legacy
-        ? "目前：已啟用。左導覽有完整的漫畫分頁，匯入書時可以順便建漫畫專案，從書庫同步視覺卡時也會更新漫畫角色卡。"
-        : "目前：關閉。啟用後左導覽會回到完整的漫畫分頁，匯入書時可以順便建漫畫專案，從書庫同步視覺卡時也會更新漫畫角色卡。"),
-      h("p", { class: "small muted" }, "舊版漫畫之後可能移除，新作品建議在 MS 做。這個開關也在「設定 → 一般與路徑 → 漫畫（舊版）」。"),
-      h("div", { class: "row" }, toggleBtn)));
+  ctx.view(head, howto, migrate, toggle);
 }
 
 FE.PAGES["book/:id/comic"] = async (ctx) => {

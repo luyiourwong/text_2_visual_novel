@@ -84,25 +84,25 @@ flowchart LR
 
 ## 漫畫已移到 Manga Studio
 
-2026-12-03 起，頁漫改編（分鏡、出圖、嵌字、組版輸出）由 **Manga Studio** 負責，T2VN 專心做視覺小說。Manga Studio 直接從 novel-studio 書庫唯讀匯入正文與角色視覺卡，另外還有漫畫翻譯嵌字與分鏡切格萃取。
+2026-12-03 起，頁漫改編（分鏡、出圖、嵌字、組版輸出）由 **[Manga Studio](https://github.com/yamasoo/manga-studio)** 負責，T2VN 專心做視覺小說。Manga Studio 直接從 novel-studio 書庫唯讀匯入正文與角色視覺卡，另外還有漫畫翻譯嵌字與分鏡切格萃取。
 
 **角色設定的正本**是 novel-studio 的視覺卡：T2VN 外觀卡與 Manga Studio 角色卡各自從它衍生、各自可以微調，兩邊不互相同步。
 
 ### 把 T2VN 的舊漫畫專案搬到 Manga Studio
 
-舊專案放在 `works/<book_id>/comic/<project_id>/`。在 Manga Studio 的資料夾執行它附的搬移工具（先試跑、再正式搬）：
+舊專案放在 `works/<book_id>/comic/<project_id>/`。用 Manga Studio 附的搬移工具 `tools/import_t2vn_comics.py`（先試跑、再正式搬），完整用法見 [Manga Studio 的說明](https://github.com/yamasoo/manga-studio#從-t2vn-搬舊漫畫專案)：
 
 ```powershell
-cd E:\manga-studio
-.venv\Scripts\python.exe tools\import_t2vn_comics.py "E:\text_2_visual_novel\works" --dry-run
-.venv\Scripts\python.exe tools\import_t2vn_comics.py "E:\text_2_visual_novel\works"
+# 在 Manga Studio 的資料夾裡執行；路徑換成你的 T2VN works 資料夾
+.venv\Scripts\python.exe tools\import_t2vn_comics.py "<T2VN 資料夾>\works" --dry-run
+.venv\Scripts\python.exe tools\import_t2vn_comics.py "<T2VN 資料夾>\works"
 # 只搬一本：加 --book <book_id>
 ```
 
 - **整份複製**：分鏡、出圖、選圖（`picks/`）、嵌字（`letters/`）、`plan/`、`scenes/`、自訂版型與 `settings.json` 都會帶過去，Manga Studio 的專案 ID 是「書 ID-專案 ID」。
 - **原資料夾不動**：工具只讀 T2VN 的資料，不改不刪；重跑會略過已搬過的專案。
 - **搬完是兩份副本**：之後在哪一邊改，就只改那一邊。確認 Manga Studio 裡都正常後，再自己決定要不要刪 T2VN 的舊資料夾。
-- 每本書的「漫畫」頁會列出這本書的舊專案路徑與對應指令，可以直接複製。
+- 每本書的「漫畫」頁會列出這本書有哪些舊專案，以及搬過去後在 Manga Studio 的專案 ID。
 
 ### 仍要在 T2VN 使用舊版漫畫
 

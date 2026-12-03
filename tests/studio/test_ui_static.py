@@ -208,6 +208,8 @@ def test_b2_scroll_reduction_ui_hooks():
     assert 'FE.PAGES["book/:id/comic-move"]' in comic and "renderComicMove" in comic
     assert "import_t2vn_comics.py" in comic and "--dry-run" in comic and "一鍵啟用舊版漫畫" in comic
     assert "features: { legacy_comic: turnOn }" in comic and "return legacyComicPage(ctx)" in comic
+    # 私有版顯示本機搬移指令；公開版（export_public.py 改成 "public"）只連 Manga Studio 的 GitHub
+    assert 'const COMIC_EDITION = "public";' in comic and "https://github.com/yamasoo/manga-studio" in comic
     settings_js = (UI / "page_settings.js").read_text(encoding="utf-8")
     assert "漫畫（舊版）" in settings_js and "features: form.features" in settings_js
     overview = (UI / "page_overview.js").read_text(encoding="utf-8")
