@@ -31,7 +31,7 @@ import yaml
 from . import bible_check as bc, look
 from . import bible_prompts as bp
 from . import comfy, layout, llm
-from .compile import compile_chapter
+from .compile import apply_format, compile_chapter
 from .project import FRONT, ID_RE, ProjectError, read_front_matter
 from .prompts import repair_message
 from .script import Issue, errors
@@ -776,6 +776,7 @@ def render_sheets(project, jobs, manifest, cfg, preset_name=None, force=False, s
                 on_event({"kind": "skip", "done": i, "total": len(todo), "file": name})
             continue
         negative = job.get("negative") or profile.get("negative") or ""
+        apply_format(job, profile)                     # P3：Anima 的 profile 收標籤＋句子，不收 MOSS 的 JSON
         wf, out_id = comfy.prepare(workflow, job["prompt"], negative, seed, job["width"], job["height"],
                                    models=profile.get("models"), prefix="text2comics/bible", preset=preset,
                                    loras=profile.get("loras"), profile_name=profile["name"])

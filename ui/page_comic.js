@@ -216,7 +216,8 @@ function bibleCard(bible, opts = {}) {
       h("tbody", {}, rows.flatMap(cell))));
 }
 
-FE.PAGES["book/:id/comic"] = async (ctx) => {
+// 舊版漫畫頁（2026-12-03 起只在 config.yaml 的 features.legacy_comic 開啟時使用；平常漫畫在 Manga Studio）。
+const legacyComicPage = async (ctx) => {
   const bookId = ctx.params.id;
   const rest = ctx.args || [];
   closeComicTrackers();
@@ -240,7 +241,8 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
   let renderProfile = FE.store.get(`${TAB_KEY}_render_profile_${bookId}`, "") || "";   // 出圖 profile：空＝專案設定（照 t2c 的出圖分頁）
   let renderPreset = "";       // 出圖預設：空＝這一組 profile 的預設；換 profile 時清掉
   let renderPage = null;       // 出圖頁目前看的頁碼（null＝自動挑第一頁未選滿、"all"＝整章）
-  let renderFilter = "all";    // 出圖頁篩選：all | unpicked | empty
+  let renderFilter = "all";    // 出圖頁篩選：all | unpicked | empty | stale | explore
+  const promptOpen = new Set(FE.store.get(`${TAB_KEY}_prompt_open`, []));   // 展開「提示詞」的格（記在瀏覽器）
   let renderPageMore = 1;      // 全頁各多出幾張圖
   let boardPage = null;        // 分鏡頁目前看的頁碼（null＝第 1 頁、"all"＝整章）
   let projSubTab = FE.store.get("comic_proj_subtab", "overview") || "overview";   // 專案頁子分頁：overview | style | lettering
@@ -1561,7 +1563,9 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
     }
     const rows = panelsData.panels || [];
     if (panelsData.candidates) candidateInput.placeholder = `專案設定（${panelsData.candidates}）`;
-    // 出圖設定（照 t2c）：profile → 出圖預設 → 候選張數，整章出圖、補這一頁、補這一格、加畫都用這一組。
+    // 出圖設定（照 t2c）：profile → 出圖預設 → 候選張數，整章出圖、畫到 N 張、再加 N 張都用這一組。
+    /** 「畫到 N 張」的 N：候選張數欄位，留空＝專案設定（t2c 1.23.0 的按鈕名稱）。 */
+    const target = () => { const v = Number(renderCandidates); return Number.isInteger(v) && v > 0 ? v : (panelsData.candidates || 1); };
     const profileInfo = panelsData.profiles || [];
     const kindLabel = (k) => ({ anima: "Anima", moss: "MOSS-Image" }[String(k || "").toLowerCase()] || k || "");
     const profileSelect = h("select", { id: "comic_render_profile", title: "這一次出圖用哪一組模型；同一臺 ComfyUI 一次只掛一組模型，換 profile 請先在 ComfyUI 換模型。",
@@ -1612,14 +1616,15 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
       },
     }, pickable.length ? `未選圖先選第 1 張（${pickable.length} 格）` : "未選圖先選第 1 張");
     wrap.append(h("div", { class: "card" }, h("h3", {}, `第 ${chapter} 章 · 出圖`),
-      h("div", { class: "small", style: "font-weight:600;margin-bottom:4px" }, "出圖設定（整章出圖、補這一頁、補這一格都用這一組）"),
+      h("div", { class: "small", style: "font-weight:600;margin-bottom:4px" }, "出圖設定（整章出圖、畫到 N 張、再加 N 張都用這一組）"),
       h("div", { class: "row wrap", style: "align-items:flex-end;margin-bottom:6px" },
         profileInfo.length ? h("label", { class: "small muted stack", style: "gap:2px" }, "出圖 profile（哪一組模型）", profileSelect) : null,
         presets.length ? h("label", { class: "small muted stack", style: "gap:2px" }, "出圖預設（步數／cfg）", presetSelect) : null,
         h("label", { class: "small muted stack", style: "gap:2px" }, "候選張數（留空＝專案設定）", candidateInput)),
       profileInfo.length ? h("div", { class: "small muted", style: "margin-bottom:8px" }, "同一臺 ComfyUI 一次只掛一組模型；換 profile 請先在 ComfyUI 換模型。") : null,
       h("div", { class: "row wrap" },
-        h("button", { class: "primary", onclick: () => runRender({}, "整章") }, "出圖（ComfyUI）"),
+        h("button", { class: "primary", title: "每一格畫到候選張數（固定的前 N 個 seed，已經有的跳過）",
+          onclick: () => runRender({}, "整章") }, "整章出圖（每格畫到候選張數）"),
         autoPickBtn),
       h("div", { class: "small muted" }, "出完在下面每格挑一張；組版與下載在「頁面與輸出」分頁。")));
     if (!canCompile) {
@@ -1628,6 +1633,7 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
       wrap.append(h("div", { class: "card muted" }, "分鏡還沒有可編譯的格子。"));
     } else {
       const pickedOf = (r) => (r.pick && typeof r.pick === "object" ? (r.pick.image || "") : (r.pick || ""));
+      const exploreOf = (r) => (Array.isArray(r.explore) ? r.explore : []);
       const pageNums = [...new Set(rows.map((r) => r.page))].sort((a, b) => a - b);
       if (renderPage !== "all" && !pageNums.includes(renderPage)) {
         const firstIncomplete = pageNums.find((p) => rows.some((r) => r.page === p && !pickedOf(r)));
@@ -1665,21 +1671,31 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
         const pageActions = renderPage !== "all"
           ? [
               h("span", { class: "grow" }),
-              h("button", { class: "sm", onclick: () => runRender({ page: renderPage }, `只補第 ${renderPage} 頁`) }, `補第 ${renderPage} 頁`),
-              h("label", { class: "row small", style: "gap:4px;align-items:center" }, "全頁多出", moreInput, "張"),
-              h("button", { class: "sm primary", onclick: () => runRender({ page: renderPage, more: renderPageMore }, `第 ${renderPage} 頁各加畫 ${renderPageMore} 張`) },
-                `第 ${renderPage} 頁各加畫 ${renderPageMore} 張`),
+              h("button", { class: "sm", title: `這一頁每一格畫到 ${target()} 張（固定的前 ${target()} 個 seed，已經有的不重畫）`,
+                onclick: () => runRender({ page: renderPage }, `第 ${renderPage} 頁畫到 ${target()} 張`) }, `第 ${renderPage} 頁畫到 ${target()} 張`),
+              h("label", { class: "row small", style: "gap:4px;align-items:center" }, "每格再加", moreInput, "張"),
+              h("button", { class: "sm primary", title: "這一頁每一格都再多畫幾張（新 seed，舊的候選留著）",
+                onclick: () => runRender({ page: renderPage, more: renderPageMore }, `第 ${renderPage} 頁每格再加 ${renderPageMore} 張`) },
+                `第 ${renderPage} 頁每格再加 ${renderPageMore} 張`),
             ]
           : [];
         moreInput.addEventListener("input", () => {
           const btn = filterBarHost.querySelector("[data-page-more-btn]");
-          if (btn) btn.textContent = `第 ${renderPage} 頁各加畫 ${renderPageMore} 張`;
+          if (btn) btn.textContent = `第 ${renderPage} 頁每格再加 ${renderPageMore} 張`;
         });
         if (pageActions.length) pageActions[pageActions.length - 1].setAttribute("data-page-more-btn", "1");
 
+        // 過期（t2c 1.23.0–1.25.0：卡片、畫風、提示詞改了，或補上了當初沒有的卡片）與探索用（角色還沒有卡片）有才出現
+        const counts = { stale: rows.filter((r) => r.stale).length, explore: rows.filter((r) => exploreOf(r).length).length };
+        const FILTERS = [["all", "全部"], ["unpicked", "只看未選圖"], ["empty", "只看缺圖（0 候選）"],
+          ["stale", `只看過期（${counts.stale}）`], ["explore", `只看探索用（${counts.explore}）`]];
+        if ((renderFilter === "stale" || renderFilter === "explore") && !counts[renderFilter]) renderFilter = "all";
         filterBarHost.replaceChildren(
-          ...[["all", "全部"], ["unpicked", "只看未選圖"], ["empty", "只看缺圖（0 候選）"]].map(([k, label]) =>
-            h("button", { class: renderFilter === k ? "sm primary" : "sm ghost", onclick: () => { renderFilter = k; drawPanels(); } }, label)),
+          ...FILTERS.filter(([k]) => counts[k] === undefined || counts[k] > 0).map(([k, label]) =>
+            h("button", { class: renderFilter === k ? "sm primary" : "sm ghost",
+              title: k === "stale" ? "過期＝卡片、畫風或提示詞改了（或補上了當初沒有的卡片），這一格要重畫"
+                : k === "explore" ? "探索用＝有角色還沒有卡片：可以選圖，外觀是猜的，補上卡片後會列成過期" : "",
+              onclick: () => { renderFilter = k; drawPanels(); } }, label)),
           ...pageActions
         );
 
@@ -1687,6 +1703,8 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
           if (renderPage !== "all" && r.page !== renderPage) return false;
           if (renderFilter === "unpicked") return !pickedOf(r);
           if (renderFilter === "empty") return !(r.candidates || []).length;
+          if (renderFilter === "stale") return Boolean(r.stale);
+          if (renderFilter === "explore") return exploreOf(r).length > 0;
           return true;
         });
 
@@ -1697,14 +1715,28 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
         gridHost.replaceChildren(...visible.map((row) => {
           const candidates = row.candidates || [];
           const pickedFile = pickedOf(row);   // t2c 的 pick 是 {image, focus, zoom}
+          const explore = exploreOf(row);     // 探索用：照樣可以選圖（t2c 1.25.0，決策 D30），只標示
           return h("div", { class: "card", style: "margin:0" },
             h("div", { class: "row" }, h("strong", {}, row.id || ""), h("span", { class: "grow" }),
+              row.stale ? h("span", { class: chipClass("warn"), title: (row.stale_reasons || []).join("\n") }, "過期：要重畫") : "",
               h("span", { class: "small muted" },
                 `第 ${row.page} 頁　${pickedFile ? "已選" : `${candidates.length} 張候選`}`)),
+            row.stale && (row.stale_reasons || []).length
+              ? h("ul", { class: "small muted", style: "margin:4px 0" }, row.stale_reasons.map((t) => h("li", {}, t))) : "",
+            explore.length ? h("div", { class: "row wrap", style: "gap:4px;margin-top:4px" },
+              explore.map((cid) => badge(`探索用：還沒有 ${cid} 的卡片`, "warn"))) : "",
+            explore.length ? h("ul", { class: "small muted", style: "margin:4px 0" }, (row.unresolved || []).map((u) => h("li", {},
+              `「${u.id}」還沒有卡片`,
+              u.suggest && u.suggest.length ? `：你是不是要對應到${u.suggest.map((x) => `「${x}」`).join(" 或 ")}？` : ""))) : "",
+            explore.length ? h("div", { class: "small muted" },
+              "探索用：這幾個角色的外觀是猜的。可以先選圖、進頁面；補上卡片（或到「分鏡」分頁對應到既有卡片、標為臨時角色）之後，這一格會自動列成過期，再重畫。",
+              h("button", { class: "sm ghost", onclick: () => { tab = "storyboard"; FE.store.set(TAB_KEY, tab); show(); } }, "到分鏡頁修角色 →")) : "",
             h("div", { class: "row wrap", style: "margin:6px 0" },
-              h("button", { class: "sm", onclick: () => runRender({ panel: row.id, page: row.page }, `只補 ${row.id}`) }, "補這一格"),
-              h("button", { class: "sm", onclick: () => runRender({ panel: row.id, page: row.page, more: 1 }, `加畫 ${row.id}`) }, "加畫一張"),
-              h("button", { class: "sm ghost", onclick: () => runRender({ page: row.page }, `只補第 ${row.page} 頁`) }, "補這一頁")),
+              h("button", { class: candidates.length < target() ? "sm primary" : "sm",
+                title: `這一格畫到 ${target()} 張（固定的前 ${target()} 個 seed，已經有的不重畫）`,
+                onclick: () => runRender({ panel: row.id, page: row.page }, `${row.id} 畫到 ${target()} 張`) }, `畫到 ${target()} 張`),
+              h("button", { class: "sm", title: "這一格再多畫一張（新 seed，舊的候選留著）",
+                onclick: () => runRender({ panel: row.id, page: row.page, more: 1 }, `${row.id} 再加 1 張`) }, "再加 1 張")),
             h("div", { class: "row wrap", style: "gap:6px" }, candidates.map((candidate) => {
               const file = (candidate && candidate.file) || String(candidate);   // /panels 給的是 {file, seed, ...}
               const picked = pickedFile === file;
@@ -1732,8 +1764,83 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
                       show();
                     } catch (error) { failIt(error); }
                   } }, "✕"));
-            })));
+            })),
+            promptBlock(row));
         }));
+      };
+
+      /* 這一格的提示詞（t2c 1.23.0 P2、1.24.0 P3）：實際送出的正向／負向（依出圖設定的 profile 的格式），
+         追加或整段取代，寫進分鏡那一格的 prompt 欄位；存了之後這一格列成過期。 */
+      const promptBlock = (row) => {
+        const edited = Array.isArray(row.prompt_edit) ? row.prompt_edit : [];
+        const host = h("div", { class: "stack", style: "gap:6px;margin-top:6px" });
+        const details = h("details", { open: promptOpen.has(row.id), style: "margin-top:8px" },
+          h("summary", { class: "small" }, "提示詞",
+            edited.length ? h("span", { class: chipClass("warn"), style: "margin-left:6px", title: `手動改了：${edited.join("、")}` }, "已手動修改") : ""),
+          host);
+        details.addEventListener("toggle", () => {
+          if (details.open) promptOpen.add(row.id); else promptOpen.delete(row.id);
+          FE.store.set(`${TAB_KEY}_prompt_open`, Array.from(promptOpen));
+          if (details.open && !host.childElementCount) loadPrompt(row, host);
+        });
+        if (details.open) loadPrompt(row, host);
+        return details;
+      };
+      const promptUrl = `${base}/${projectId}/chapter/${chapter}/panel_prompt`;
+      const loadPrompt = async (row, host) => {
+        host.replaceChildren(h("div", { class: "small muted" }, "讀取中…"));
+        try {
+          const q = new URLSearchParams({ panel: row.id });
+          if (renderProfile) q.set("profile", renderProfile);
+          drawPrompt(row, host, await api(`${promptUrl}?${q}`, { signal: ctx.signal }));
+        } catch (error) {
+          if (error && error.name === "AbortError") return;
+          host.replaceChildren(h("div", { class: "small", style: "color:var(--bad)" }, error.message || String(error)));
+        }
+      };
+      const drawPrompt = (row, host, info) => {
+        const area = (value, rows, attrs) => {
+          const el = h("textarea", Object.assign({ rows, spellcheck: "false", style: "width:100%;font-family:monospace;font-size:12px" }, attrs || {}));
+          el.value = value || "";
+          return el;
+        };
+        const pretty = (text) => { try { return JSON.stringify(JSON.parse(text), null, 2); } catch (e) { return text; } };
+        const isMoss = (info.format || info.kind) === "moss";
+        const add = area(info.edit.add, 2, { placeholder: isMoss ? "接在自動產生的描述後面，例如：dramatic rim light, low angle" : "接在最後一行後面，例如：dramatic rim light, @artist name" });
+        const negAdd = area(info.edit.negative_add, 2, { placeholder: "接在負向提示詞後面，例如：extra fingers, blurry" });
+        const replace = area(info.edit.replace, 8, { placeholder: "留空＝不取代。填了就原樣送出這一段，不再跟著視覺聖經與分鏡變" });
+        const negReplace = area(info.edit.negative_replace, 2, { placeholder: "留空＝不取代" });
+        const save = async (editBody) => {
+          try {
+            await api(promptUrl, { body: { panel: row.id, profile: renderProfile || null, edit: editBody } });
+            toast(Object.values(editBody).some((v) => v && String(v).trim()) ? `已存 ${row.id} 的提示詞（下次畫這一格就用新的）` : `已還原 ${row.id} 的提示詞`, "ok");
+            show();
+          } catch (error) { failIt(error); }
+        };
+        const current = () => ({ add: add.value, negative_add: negAdd.value, replace: replace.value, negative_replace: negReplace.value });
+        const label = (text) => h("div", { class: "small", style: "font-weight:600" }, text);
+        host.replaceChildren(
+          h("div", { class: "small muted" },
+            `profile ${info.profile}（${kindLabel(info.kind)}）· 格式：${isMoss ? "MOSS 的 JSON" : "Anima 的標籤＋句子"} · ${info.width}×${info.height} · seed ${(info.seeds || []).join("、")}`),
+          ...(info.warnings || []).map((w) => h("div", { class: "small", style: "color:var(--warn)" }, w)),
+          label("實際送出：正向（唯讀）"), area(pretty(info.positive), 6, { readonly: true }),
+          label("實際送出：負向（唯讀）"), area(info.negative, 2, { readonly: true }),
+          label("追加：正向"), add,
+          label("追加：負向"), negAdd,
+          h("details", { open: Boolean(info.edit.replace || info.edit.negative_replace) },
+            h("summary", { class: "small" }, "整段取代（進階）"),
+            h("div", { class: "stack", style: "gap:6px;margin-top:6px" },
+              h("div", { class: "row" },
+                h("span", { class: "small grow" }, isMoss ? "正向（MOSS-Image 要 JSON：summary＋items）" : "正向"),
+                h("button", { class: "sm ghost", title: "把自動產生的提示詞放進來當起點",
+                  onclick: () => { replace.value = pretty(info.auto_positive); } }, "複製自動產生的")),
+              replace,
+              h("span", { class: "small" }, "負向"), negReplace)),
+          h("div", { class: "row wrap" },
+            h("button", { class: "sm primary", onclick: () => save(current()) }, "存這一格的提示詞"),
+            h("button", { class: "sm", disabled: !Object.values(info.edit).some((v) => v),
+              onclick: async () => { if (await FE.confirm(`清掉 ${row.id} 的所有手動修改，回到自動產生的提示詞？`, { ok: "還原" })) save({}); } }, "還原成自動產生的"),
+            h("span", { class: "small muted" }, "存了之後這一格會列成「過期」，提醒舊的候選圖是用舊提示詞畫的。")));
       };
 
       drawPanels();
@@ -1760,9 +1867,18 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
       pagesOut > 0 ? "" : h("div", { class: "small muted" }, "還沒有頁面圖：先到「出圖」分頁出圖，回來按「組版（產生頁面）」，才能下載 PDF／CBZ／PNG 壓縮檔。")));
     const pages = await api(`${base}/${projectId}/chapter/${chapter}/pages`, { signal: ctx.signal });
     const files = pages.files || [];
+    // 探索用的格（t2c 1.25.0，決策 D30）：用了沒有卡片的角色，照樣進頁面；這裡標示、提醒，不阻擋
+    const exploreRows = Array.isArray(pages.explore) ? pages.explore : [];
+    const exploreOfPage = (file) => {
+      const m = /^p(\d+)\.png$/.exec(file);
+      return m ? exploreRows.filter((row) => Number(row.page) === Number(m[1])) : [];
+    };
     wrap.append(h("div", { class: "card" }, h("h3", {}, "頁面"),
-      files.length ? h("div", { class: "row wrap" }, files.map((file) =>
-        h("img", { src: image(file, "page"), style: "width:160px", title: file })))
+      pages.explore_warning ? h("div", { class: "small", style: "color:var(--warn);margin-bottom:6px" }, pages.explore_warning) : "",
+      files.length ? h("div", { class: "row wrap", style: "align-items:flex-start" }, files.map((file) => h("div", { class: "stack", style: "gap:4px;width:160px" },
+        h("img", { src: image(file, "page"), style: "width:160px", title: file }),
+        ...exploreOfPage(file).map((row) => h("span", { class: chipClass("warn"), title: "這一格的外觀是猜的；補上卡片後會列成過期，到「出圖」分頁重畫" },
+          `探索用：第 ${row.slot} 格 ${row.explore.join("、")} 還沒有卡片`)))))
         : h("div", { class: "muted" }, "還沒有頁面圖。")));
     if (lastWarn.chapter === chapter && lastWarn.warnings.length) {
       const shown = lastWarn.warnings.slice(0, 30);
@@ -2173,7 +2289,7 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
     } catch (error) { failIt(error); }
   }
 
-  /* 出圖：body 可以只帶 page（補這一頁）或 panel＋page（補這一格）；候選張數留空就交給專案設定。 */
+  /* 出圖：body 可以只帶 page（這一頁）或 panel＋page（這一格）；有 more＝再加 N 張（新 seed），沒有＝畫到候選張數（留空交給專案設定）。 */
   async function runRender(body, label) {
     try {
       const payload = { ...body };
@@ -2223,4 +2339,96 @@ FE.PAGES["book/:id/comic"] = async (ctx) => {
   ctx.view(h("h1", {}, "漫畫"), tabs, body);
   drawTabs();
   await show();
+};
+
+/* ---- 漫畫已移到 Manga Studio：轉移說明＋舊版開關（features.legacy_comic） ---- */
+async function renderComicMove(ctx, st) {
+  const bookId = ctx.params.id;
+  ctx.crumbs([{ label: "書架", href: "#/" }, { label: bookId, href: `#/book/${bookId}` }, { label: "漫畫轉移到 Manga Studio" }]);
+  const comic = await FE.api(`/api/books/${bookId}/comic`).catch(() => ({ projects: [] }));
+  const legacy = Boolean((st.features || {}).legacy_comic);
+  const msUrl = (st.suite || {}).ms_url || "";
+  const worksDir = (st.paths || {}).works_dir || "";
+  const sep = worksDir.includes("\\") ? "\\" : "/";
+  const folderOf = (pid) => [worksDir, bookId, "comic", pid].join(sep);
+  const projects = (comic && comic.projects) || [];
+  const copy = (text) => {
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast("已複製", "ok"), () => toast(text));
+    else toast(text);
+  };
+  const codeBox = (text) => h("div", { class: "row", style: "align-items:flex-start;gap:8px" },
+    h("pre", { class: "small", style: "white-space:pre-wrap;flex:1;margin:0" }, text),
+    h("button", { class: "sm", onclick: () => copy(text) }, "複製"));
+
+  const msBtn = msUrl
+    ? h("a", { class: "btn btn-primary", href: msUrl + "/", target: "manga_studio", rel: "noopener" }, "開啟 Manga Studio ↗")
+    : h("span", { class: "small muted" }, "（用 t2x-suite 啟動時這裡會出現 Manga Studio 的連結；單獨啟動請直接開 Manga Studio，預設 http://127.0.0.1:8010）");
+
+  const table = projects.length
+    ? h("table", {},
+      h("thead", {}, h("tr", {}, ["專案", "T2VN 裡的資料夾（不會被改動）", ""].map((label) => h("th", {}, label)))),
+      h("tbody", {}, projects.map((p) => h("tr", {},
+        h("td", {}, h("strong", {}, p.title || p.project_id), h("div", { class: "small muted" }, `搬過去的 ID：${bookId}-${p.project_id}`)),
+        h("td", { class: "mono small" }, folderOf(p.project_id)),
+        h("td", {}, h("button", { class: "sm", onclick: () => copy(folderOf(p.project_id)) }, "複製路徑"))))))
+    : h("div", { class: "small muted" }, "這本書在 T2VN 裡沒有舊漫畫專案，不用搬。");
+
+  const cmdBase = `cd /d E:\\manga-studio\n.venv\\Scripts\\python.exe tools\\import_t2vn_comics.py "${worksDir || "<works_dir>"}" --book ${bookId}`;
+
+  const toggleBtn = h("button", { class: legacy ? "" : "primary" }, legacy ? "關閉舊版漫畫" : "一鍵啟用舊版漫畫");
+  toggleBtn.onclick = async () => {
+    const turnOn = !legacy;
+    if (turnOn && !(await FE.confirm("在 T2VN 重新打開舊版漫畫分頁？\n\n搬到 Manga Studio 的專案是另一份副本，兩邊各改各的、不會同步。", { ok: "啟用" }))) return;
+    toggleBtn.disabled = true;
+    try {
+      await FE.api("/api/settings", { method: "PUT", body: { features: { legacy_comic: turnOn } } });
+      toast(turnOn ? "已啟用舊版漫畫" : "已關閉舊版漫畫", "ok");
+      location.hash = turnOn ? `#/book/${bookId}/comic?tab=project` : `#/book/${bookId}/comic`;
+      location.reload();
+    } catch (error) {
+      toggleBtn.disabled = false;
+      fail(error);
+    }
+  };
+
+  ctx.view(
+    h("h1", {}, "漫畫已移到 Manga Studio"),
+    h("div", { class: "card stack" },
+      h("p", {}, "頁漫改編（分鏡、出圖、嵌字、組版輸出）現在由 Manga Studio（MS）負責，T2VN 專心做視覺小說。"),
+      h("ul", { class: "small" },
+        h("li", {}, "新的漫畫：在 MS 選「匯入小說（轉漫畫）→ 從 Novel Studio 匯入」，正文與角色視覺卡直接讀 Novel Studio 書庫。"),
+        h("li", {}, "角色外觀以 Novel Studio 視覺卡為正本；T2VN 外觀卡與 MS 角色卡各自衍生，彼此不同步。"),
+        h("li", {}, "MS 另外有漫畫翻譯嵌字與分鏡切格萃取，T2VN 沒有。")),
+      h("div", { class: "row" }, msBtn)),
+    h("div", { class: "card stack" },
+      h("h3", { style: "margin:0" }, "把這本書的舊漫畫專案搬到 MS"),
+      h("ol", { class: "small" },
+        h("li", {}, "先試跑（--dry-run），只列出會搬哪些、不寫檔："),
+        codeBox(cmdBase + " --dry-run"),
+        h("li", {}, "確認清單後正式搬："),
+        codeBox(cmdBase),
+        h("li", {}, "到 MS 作品櫃打開搬過去的專案，檢查分鏡、選圖、嵌字與頁面是否都在。"),
+        h("li", {}, "沒問題後再決定要不要刪 T2VN 裡的舊資料夾；工具本身不會刪任何東西。")),
+      h("div", { class: "small muted" },
+        "搬移是整份複製（含 picks 選圖、letters 嵌字、plan、scenes、自訂版型與 settings.json），MS 的專案 ID 是「書 ID-專案 ID」。",
+        "重跑會自動略過已搬過的專案；拿掉 --book 就是整個 works 資料夾一起搬。"),
+      table),
+    h("div", { class: "card stack" },
+      h("h3", { style: "margin:0" }, "仍要在 T2VN 使用舊版漫畫？"),
+      h("p", { class: "small" }, legacy
+        ? "目前：已啟用。左導覽有完整的漫畫分頁，匯入書時可以順便建漫畫專案，從書庫同步視覺卡時也會更新漫畫角色卡。"
+        : "目前：關閉。啟用後左導覽會回到完整的漫畫分頁，匯入書時可以順便建漫畫專案，從書庫同步視覺卡時也會更新漫畫角色卡。"),
+      h("p", { class: "small muted" }, "舊版漫畫之後可能移除，新作品建議在 MS 做。這個開關也在「設定 → 一般與路徑 → 漫畫（舊版）」。"),
+      h("div", { class: "row" }, toggleBtn)));
+}
+
+FE.PAGES["book/:id/comic"] = async (ctx) => {
+  const st = await FE.api("/api/settings").catch(() => ({}));
+  if ((st.features || {}).legacy_comic) return legacyComicPage(ctx);
+  return renderComicMove(ctx, st);
+};
+
+FE.PAGES["book/:id/comic-move"] = async (ctx) => {
+  const st = await FE.api("/api/settings").catch(() => ({}));
+  return renderComicMove(ctx, st);
 };

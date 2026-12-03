@@ -201,7 +201,15 @@ def test_auto_book_id_and_unified_comic_import(tmp_path: Path) -> None:
     works.mkdir()
     _make_v3_book(lib, "霧港物語")
 
-    cfg = Config(project_root=tmp_path, works_dir_override=works, book_library=lib)
+    # 舊版漫畫要開 features.legacy_comic 才會建漫畫專案（2026-12-03 起漫畫預設在 Manga Studio）
+    off = Config(project_root=tmp_path, works_dir_override=works, book_library=lib)
+    http_off = TestClient(create_app(off, llm_factory=lambda: ReplayLLM([])), base_url="http://127.0.0.1:7866")
+    r_off = http_off.post("/api/import/library", json={"dir_name": "霧港物語", "book_id": "mist_off", "init_comic": True})
+    assert r_off.status_code == 200, r_off.text
+    assert r_off.json().get("comic_project") is None
+    assert not (works / "mist_off" / "comic").exists()
+
+    cfg = Config(project_root=tmp_path, works_dir_override=works, book_library=lib, legacy_comic=True)
     http = TestClient(create_app(cfg, llm_factory=lambda: ReplayLLM([])), base_url="http://127.0.0.1:7866")
 
     # 空白 book_id + init_comic=True：自動產生 book_id、同步視覺卡並建好預設漫畫專案 main

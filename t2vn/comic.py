@@ -917,8 +917,8 @@ def comic_cfg(config: Config | None = None, overrides: dict[str, Any] | None = N
             for key, value in spec.items():
                 if key in ("models",) and isinstance(value, dict):
                     base["models"] = {**(base.get("models") or {}), **value}
-                elif key in ("presets", "negative", "workflow") and not value:
-                    continue   # 空字串／空字典＝沿用 vendored 的
+                elif key in ("presets", "negative", "workflow", "prompt_format", "anima_tags") and not value:
+                    continue   # 空字串／空字典＝沿用 vendored 的（prompt_format 空＝auto、anima_tags 空＝t2c 預設）
                 else:
                     # default_preset 例外：宿主送什麼就用什麼（空字串＝不用 preset）。
                     # 這裡以前把空字串也當「沿用」，結果 vendored 的 final 留著、presets 已被宿主取代，
@@ -1548,7 +1548,167 @@ def panels(book_id: str, project_id: str, number: int, config: Config | None = N
     data = _call(t2c_workspace.panels_status, project, number)   # 它本身就是 {"panels": [...], "pages": ...}
     data.update(render_options(book_id, project_id, profile=profile, config=config, project=project))
     data["candidates"] = _project_candidates(project)    # 候選張數欄位的提示值（照 t2c 1.19.1）
+    _attach_panel_flags(book_id, project_id, project, number, data, config)
     return data
+
+
+def _chapter_profile(book_id: str, project_id: str, project: Any, config: Config | None = None):
+    """這個專案出圖用的 profile（project.yaml 的 comfy_profile → 預設）；設定壞掉回 None（＝MOSS 的格式）。"""
+    from vendor.t2c import comfy as t2c_comfy
+
+    try:
+        cfg = comic_cfg(config, read_settings(book_id, project_id, config))
+        return t2c_comfy.resolve_profile(cfg, project_config=project.config)
+    except (ComicError, t2c_comfy.ComfyError):
+        return None
+
+
+def _attach_panel_flags(book_id: str, project_id: str, project: Any, number: int, data: dict[str, Any],
+                        config: Config | None = None) -> None:
+    """出圖分頁每一格多幾個欄位（照 t2c 的 /api/chapter/panels，t2c 1.23.0–1.25.0）：
+    explore（還沒有卡片的角色）、unresolved（原因與建議）、stale／stale_reasons（過期與理由，
+    用這個專案的 profile 比對，P3）、prompt_edit（這一格手動改了哪幾項提示詞，P2）。
+    探索用的格照樣可以選圖（P4，t2c 決策 D30）。"""
+    from vendor.t2c import render, stale
+
+    profile = _chapter_profile(book_id, project_id, project, config)
+    jobs = _call(render.chapter_jobs, project, number)
+    try:
+        stale_rows = {row["id"]: row for row in stale.chapter(project, number, jobs=jobs, profile=profile)}
+    except Exception:  # noqa: BLE001 — 過期清單算不出來不要讓出圖分頁打不開
+        stale_rows = {}
+    by_id = {job["id"]: job for job in jobs}
+    for row in data.get("panels") or []:
+        job = by_id.get(row.get("id")) or {}
+        mine = stale_rows.get(row.get("id"))
+        row["explore"] = list(job.get("explore") or [])
+        row["unresolved"] = list(job.get("unresolved") or [])
+        row["stale"] = mine is not None
+        row["stale_reasons"] = [r["message"] for r in mine["reasons"]] if mine else []
+        row["prompt_edit"] = sorted(job.get("prompt_edit") or {})
+
+
+def _viewed_profile(book_id: str, project_id: str, project: Any, profile: str | None, config: Config | None = None):
+    """提示詞區塊用哪一組 profile：有指定就用那一組（不存在丟 ComicError），沒有就是專案的。"""
+    from vendor.t2c import comfy as t2c_comfy
+
+    wanted = str(profile or "").strip()
+    cfg = comic_cfg(config, read_settings(book_id, project_id, config))
+    try:
+        if wanted:
+            return t2c_comfy.resolve_profile(cfg, name=wanted)
+        return t2c_comfy.resolve_profile(cfg, project_config=project.config)
+    except t2c_comfy.ComfyError as error:
+        raise ComicError(str(error)) from error
+
+
+def panel_prompt(book_id: str, project_id: str, number: int, panel_id: str, profile: str | None = None,
+                 config: Config | None = None) -> dict[str, Any]:
+    """這一格實際會送出的正向／負向提示詞（依 profile 的格式），自動產生的版本，以及手動改的內容
+    （分鏡那一格的 prompt 欄位）。照 t2c 的 GET /api/chapter/panel_prompt（t2c 1.23.0 P2、1.24.0 P3）。"""
+    import json as _json
+
+    from vendor.t2c import compile as t2c_compile
+    from vendor.t2c import render
+
+    panel_id = str(panel_id or "").strip()
+    if not panel_id:
+        raise ComicError("要指定格（panel）")
+    project = open_project(book_id, project_id, config)
+    try:
+        jobs = render.chapter_jobs(project, number, panel=panel_id)
+    except render.RenderError as error:
+        raise ComicError(str(error)) from error
+    job = jobs[0]
+    viewed = _viewed_profile(book_id, project_id, project, profile, config)
+    t2c_compile.apply_format(job, viewed)
+    edit = dict(job.get("prompt_edit") or {})
+    warnings = []
+    if edit.get("replace") and job["format"] == "moss":
+        try:
+            _json.loads(edit["replace"])
+        except ValueError:
+            warnings.append("MOSS-Image 吃的是 JSON（summary、items）；整段取代的內容不是 JSON，模型可能讀不懂角色框")
+    if edit.get("replace"):
+        warnings.append("整段取代後，這一格不會跟著視覺聖經、分鏡的修改而變；要恢復自動產生，清掉「整段取代」")
+    return {
+        "panel": job["id"], "page": job["page"], "slot": job["slot"],
+        "profile": viewed["name"], "kind": viewed["kind"], "format": job["format"],
+        "positive": job["prompt"], "negative": t2c_compile.final_negative(job, viewed),
+        "auto_positive": job["auto_prompt"],
+        "auto_negative": t2c_compile.final_negative(dict(job, prompt_edit={}), viewed),
+        "edit": {key: edit.get(key, "") for key in t2c_compile.PROMPT_EDIT_KEYS},
+        "width": job["width"], "height": job["height"], "seeds": job["seeds"], "warnings": warnings,
+    }
+
+
+def save_panel_prompt(book_id: str, project_id: str, number: int, panel_id: str, edit: Any,
+                      profile: str | None = None, config: Config | None = None) -> dict[str, Any]:
+    """存這一格的提示詞修改（寫進分鏡那一格的 prompt；全部清空就拿掉欄位），回傳新的 panel_prompt()。
+    改了之後這一格會列成過期（t2c 的指紋記 prompt_edit／negative）。"""
+    from vendor.t2c import compile as t2c_compile
+    from vendor.t2c import workspace as t2c_workspace
+
+    panel_id = str(panel_id or "").strip()
+    if not panel_id:
+        raise ComicError("要指定格（panel）")
+    if not isinstance(edit, dict):
+        raise ComicError("edit 要是物件（add、negative_add、replace、negative_replace）")
+    try:
+        clean = t2c_compile.prompt_edit({"prompt": edit})
+    except KeyError as error:
+        raise ComicError(str(error.args[0] if error.args else error)) from error
+    project = open_project(book_id, project_id, config)
+    board = _call(project.load_storyboard, number)
+    target = None
+    for page in board.get("pages") or []:
+        for item in page.get("panels") or []:
+            pid = item.get("id") or "p%03d_k%s" % (int(page.get("page") or 0), item.get("slot"))
+            if pid == panel_id:
+                target = item
+    if target is None:
+        raise ComicError("分鏡裡沒有格「%s」" % panel_id)
+    if clean:
+        target["prompt"] = clean
+    else:
+        target.pop("prompt", None)
+    _config(config).assert_writable(project.storyboard_path(number))
+    _call(t2c_workspace.save_storyboard, project, number, board)
+    return panel_prompt(book_id, project_id, number, panel_id, profile, config)
+
+
+def prompt_formats() -> dict[str, Any]:
+    """設定頁「提示詞格式」的選項與 Anima 的預設值（取自 vendored t2c，不寫死在前端）。"""
+    from vendor.t2c import promptfmt
+
+    return {"choices": list(promptfmt.FORMAT_CHOICES), "anima_tags": promptfmt.ANIMA_TAGS,
+            "anima_negative": promptfmt.ANIMA_NEGATIVE}
+
+
+def explore_rows(project: Any, number: int) -> list[dict[str, Any]]:
+    """這一章還是探索用、而且有圖會進頁面的格（t2c 1.25.0 的 stale.explore_panels）。
+    vendored t2c 還沒有這個函式（還沒同步到 1.25.0）或分鏡編不過時回空清單。"""
+    from vendor.t2c import stale
+
+    finder = getattr(stale, "explore_panels", None)
+    if finder is None:
+        return []
+    try:
+        return finder(project, number)
+    except Exception:  # noqa: BLE001 — 分鏡壞掉時組版與分鏡頁自己會報錯
+        return []
+
+
+def explore_note(project: Any, number: int, pages: Any = None) -> str:
+    """探索用的提醒（輸出頁面、頁面分頁用）；pages＝只看這幾頁。沒有就是空字串。"""
+    from vendor.t2c import stale
+
+    rows = explore_rows(project, number)
+    if pages is not None:
+        wanted = {int(p) for p in pages}
+        rows = [row for row in rows if int(row["page"]) in wanted]
+    writer = getattr(stale, "explore_warning", None)
+    return writer(rows) if (rows and writer) else ""
 
 
 def _project_candidates(project: Any) -> int:
@@ -1619,7 +1779,10 @@ def pages(book_id: str, project_id: str, number: int, config: Config | None = No
     project = open_project(book_id, project_id, config)
     folder = t2c_compose.pages_dir(project, number)
     files = sorted(path.name for path in folder.glob("*.png")) if folder.is_dir() else []
-    return {"chapter": int(number), "files": files}
+    # P4（t2c 決策 D30）：用了沒有卡片的角色的格照樣進頁面，這裡列出來給頁面分頁標示
+    rows = explore_rows(project, number)
+    explore = [{k: row[k] for k in ("id", "page", "slot", "explore", "picked")} for row in rows]
+    return {"chapter": int(number), "files": files, "explore": explore, "explore_warning": explore_note(project, number)}
 
 
 def image_path(book_id: str, project_id: str, number: int, name: str, kind: str = "render",
@@ -1725,7 +1888,11 @@ def compose_pages(book_id: str, project_id: str, number: int, *, config: Config 
                                           picks=picks, gray=False, lettering=lettering, letters=letters)
             finally:
                 t2c_compose.crop_cover = orig_crop
-    return {"chapter": int(number), "pages": [path.name for _, path in written], "warnings": list(warnings)}
+    warnings = list(warnings)
+    note = explore_note(project, number, [page for page, _ in written])   # P4：探索用的格只提醒、不阻擋
+    if note:
+        warnings.append(note)
+    return {"chapter": int(number), "pages": [path.name for _, path in written], "warnings": warnings}
 
 
 # ---------------------------------------------------------------- 逐句嵌字（N5）

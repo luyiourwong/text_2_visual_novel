@@ -53,7 +53,7 @@
     "url": "http://127.0.0.1:8188",
     "default_profile": "moss",
     "profiles": {
-      "_說明": "kind：moss＝MOSS-Image（內建 moss_layout.api.json）、anima＝Anima（內建 anima.api.json）。workflow 留空＝內建的，也可以給路徑（相對 config.json）。models 的檔名用 ComfyUI 列出的名稱（含子資料夾）。presets 是取樣設定，不是 default_preset 的那組檔名會加後綴；loras 接在預設的 lora 後面。",
+      "_說明": "kind：moss＝MOSS-Image（內建 moss_layout.api.json）、anima＝Anima（內建 anima.api.json）。workflow 留空＝內建的，也可以給路徑（相對 config.json）。models 的檔名用 ComfyUI 列出的名稱（含子資料夾）。presets 是取樣設定，不是 default_preset 的那組檔名會加後綴；loras 接在預設的 lora 後面。prompt_format（1.24.0）：auto＝跟著 kind（moss 收 JSON、anima 收標籤＋自然語言），也可以寫 moss／anima；anima_tags 是 Anima 格式最前面的標籤，留空＝masterpiece, best quality, score_7, safe, monochrome, greyscale, manga, screentone；anima 的 negative 留空＝worst quality, low quality, score_1, score_2, score_3, artist name。",
       "moss": {
         "kind": "moss",
         "workflow": "",
@@ -90,6 +90,8 @@
           "vae": "qwen_image_vae.safetensors"
         },
         "negative": "score_4, score_5, jpeg artifacts, worst_quality, bad_quality, bad_hands, lowres, watermark, text, speech bubble, letters, comic_frame",
+        "prompt_format": "auto",
+        "anima_tags": "",
         "default_preset": "final",
         "presets": {
           "final": {

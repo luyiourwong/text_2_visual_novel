@@ -56,13 +56,53 @@ def _make_v3_book(library: Path, folder: str = "demo_book") -> Path:
     return book_dir
 
 
-def _make_studio(tmp_path: Path) -> tuple[Studio, Path]:
+def _make_studio(tmp_path: Path, legacy_comic: bool = False) -> tuple[Studio, Path]:
     library = tmp_path / "library"
-    library.mkdir()
+    library.mkdir(exist_ok=True)
     project_root = tmp_path / "proj"
-    project_root.mkdir()
-    cfg = Config(project_root=project_root, book_library=library)
+    project_root.mkdir(exist_ok=True)
+    cfg = Config(project_root=project_root, book_library=library, legacy_comic=legacy_comic)
     return Studio(cfg), library
+
+
+_UPDATED_HERO = (
+    "---\n"
+    "id: hero\n"
+    "name: 主角\n"
+    "status: confirmed\n"
+    "sections:\n"
+    "  head:\n"
+    "    - 20-year-old woman\n"
+    "    - silver hair\n"
+    "  body:\n"
+    "    - slim build\n"
+    "  upper: []\n"
+    "  lower: []\n"
+    "  accessory: []\n"
+    "outfits:\n"
+    "  default:\n"
+    "    top:\n"
+    "      - red jacket\n"
+    "    bottom:\n"
+    "      - black pants\n"
+    "    set: []\n"
+    "vn:\n"
+    "  sprite_pose: standing straight\n"
+    "---\n"
+)
+
+
+def test_legacy_comic_on_syncs_visual_cards_into_comic_bibles(tmp_path: Path) -> None:
+    """features.legacy_comic 開啟時照舊：匯入可建漫畫專案，同步視覺卡會重建漫畫角色卡。"""
+    studio, library = _make_studio(tmp_path, legacy_comic=True)
+    book_dir = _make_v3_book(library, "demo_book")
+    imp = studio.import_library_book("demo_book", book_id="demo", init_comic=True)
+    assert imp["comic_project"] == "main"
+    (book_dir / "bible" / "visual-cards" / "hero.md").write_text(_UPDATED_HERO, encoding="utf-8")
+    report = studio.sync_library_visual_cards("demo", overwrite=True)
+    assert report["comic_projects_synced"] == ["main"]
+    content = (studio.work("demo") / "comic" / "main" / "bible" / "characters" / "hero.md").read_text(encoding="utf-8")
+    assert "silver hair" in content and "red jacket" in content
 
 
 def test_list_books_includes_source_dir_and_incremental_chapter_sync(tmp_path: Path) -> None:
@@ -125,12 +165,19 @@ def test_list_books_includes_source_dir_and_incremental_chapter_sync(tmp_path: P
     assert ch1["paragraphs"][0]["text"] == "修改後的第一段。"
 
 
-def test_sync_visual_cards_auto_updates_comic_bibles(tmp_path: Path) -> None:
-    studio, library = _make_studio(tmp_path)
+def test_sync_visual_cards_no_longer_touches_comic_projects(tmp_path: Path) -> None:
+    """預設（features.legacy_comic 關閉）：init_comic 被忽略；同步視覺卡不改寫 works/<book>/comic/ 的舊專案。"""
+    # 先用舊版模式建出漫畫專案，模擬「之前就有的舊漫畫」
+    legacy_studio, library = _make_studio(tmp_path, legacy_comic=True)
     book_dir = _make_v3_book(library, "demo_book")
-
-    imp = studio.import_library_book("demo_book", book_id="demo", init_comic=True)
+    imp = legacy_studio.import_library_book("demo_book", book_id="demo", init_comic=True)
     assert imp["comic_project"] == "main"
+
+    studio, _ = _make_studio(tmp_path, legacy_comic=False)
+    _make_v3_book(library, "other_book")
+    other = studio.import_library_book("other_book", book_id="other", init_comic=True)
+    assert other.get("comic_project") is None
+    assert not (studio.work("other") / "comic").exists()
 
     # 更新書庫視覺卡，再執行 sync_library_visual_cards(overwrite=True)
     (book_dir / "bible" / "visual-cards" / "hero.md").write_text(
@@ -160,13 +207,15 @@ def test_sync_visual_cards_auto_updates_comic_bibles(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    report = studio.sync_library_visual_cards("demo", overwrite=True)
-    assert "main" in report["comic_projects_synced"]
     comic_card = studio.work("demo") / "comic" / "main" / "bible" / "characters" / "hero.md"
-    assert comic_card.is_file()
-    content = comic_card.read_text(encoding="utf-8")
-    assert "silver hair" in content
-    assert "red jacket" in content
+    before = comic_card.read_bytes() if comic_card.is_file() else None
+
+    report = studio.sync_library_visual_cards("demo", overwrite=True)
+    assert report["comic_projects_synced"] == []
+    after = comic_card.read_bytes() if comic_card.is_file() else None
+    assert after == before
+    if after is not None:
+        assert "red jacket" not in after.decode("utf-8")
 
 
 def test_t2x_env_fallbacks_do_not_override_explicit_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -161,7 +161,12 @@ class Studio:
         return ingest.preview(payload, opts)
 
     def _init_default_comic(self, book_id: str, title: str) -> str | None:
-        """匯入書時順手建立預設漫畫專案（``main``）並同步角色卡。失敗不阻斷匯入。"""
+        """匯入書時順手建立預設漫畫專案（``main``）並同步角色卡。失敗不阻斷匯入。
+
+        只在設定開了舊版漫畫（``features.legacy_comic``）時才做；平常漫畫在 Manga Studio。
+        """
+        if not self.config.legacy_comic:
+            return None
         from . import comic
 
         try:
@@ -252,7 +257,13 @@ class Studio:
         return out
 
     def _sync_comic_bibles(self, book_id: str) -> list[str]:
-        """若這本書已有漫畫專案，自動重跑 ``bible_cards(overwrite=True)`` 同步角色卡與地點卡。"""
+        """若這本書已有漫畫專案，自動重跑 ``bible_cards(overwrite=True)`` 同步角色卡與地點卡。
+
+        漫畫移到 Manga Studio 後預設不做（回空清單、不動 works/<book>/comic/）；
+        設定開了舊版漫畫（``features.legacy_comic``）才照舊同步。
+        """
+        if not self.config.legacy_comic:
+            return []
         from . import comic
 
         synced: list[str] = []

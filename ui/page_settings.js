@@ -8,11 +8,13 @@ FE.PAGES.settings = async (ctx) => {
   const THINK = { off: "關閉（最快最省，預設）", low: "低", medium: "中", high: "高", max: "最高" };
   const comfy = st.comfyui || {};
   const tc = st.tagcomplete || {};
+  const pf = st.prompt_formats || { choices: ["auto", "moss", "anima"], anima_tags: "", anima_negative: "" };   // t2c 1.24.0（P3）
   const form = { default: ex.default, providers: {}, remove: [], paths: { works_dir: paths.works_dir_is_default ? "" : paths.works_dir, book_library: paths.book_library },
     comfyui: { base_url: comfy.base_url || "", default_profile: comfy.default_profile || "",
                profiles: JSON.parse(JSON.stringify(comfy.profiles || {})) },
     tagcomplete: { tag_csv: tc.tag_csv || "", tag_zh_csv: tc.tag_zh_csv || "", forge_dir: tc.forge_dir || "" },
-    server: { port: st.server.port } };
+    server: { port: st.server.port },
+    features: { legacy_comic: Boolean((st.features || {}).legacy_comic) } };
   const edit = (id, key, value) => { (form.providers[id] ||= {})[key] = value; };
   const field = (label, control, hint) => h("div", { style: "margin:8px 0" }, h("div", { class: "small muted" }, label), control, hint ? h("div", { class: "small muted" }, hint) : "");
 
@@ -97,7 +99,7 @@ FE.PAGES.settings = async (ctx) => {
       : h("span", { class: "small muted" }, "先新增一個 profile");
     const spec = form.comfyui.profiles[comfyEdit] || null;
     if (spec && spec.default_preset && !(spec.presets || {})[spec.default_preset]) spec.default_preset = "";   // 指向已被改名的 preset：清掉，存檔才不會又寫回去
-    const set = (key, value) => { spec[key] = value; if (key === "kind") drawComfy(); };
+    const set = (key, value) => { spec[key] = value; if (key === "kind" || key === "prompt_format") drawComfy(); };
     const setModel = (key, value) => { spec.models = { ...(spec.models || {}), [key]: value }; };
     const picker = (key, label) => {
       const items = (comfyModels && comfyModels[key]) || [];
@@ -234,6 +236,21 @@ FE.PAGES.settings = async (ctx) => {
         if (window.attachTagComplete) window.attachTagComplete(ta);
         return ta;
       })()),
+      // 提示詞格式（t2c 1.24.0 P3，只影響漫畫）：auto＝跟著種類；Anima 吃標籤＋自然語言，MOSS-Image 吃 JSON
+      field("提示詞格式（漫畫出圖）", h("select", { id: "comfy_prompt_format", style: "width:260px",
+        onchange: (e) => set("prompt_format", e.target.value === "auto" ? "" : e.target.value) },
+        (pf.choices || ["auto", "moss", "anima"]).map((value) => h("option", { value,
+          selected: (spec.prompt_format || "auto") === value },
+          { auto: "自動（跟著種類）", moss: "MOSS 的 JSON", anima: "Anima 的標籤＋句子" }[value] || value))),
+        "自動：種類是 Anima 就用標籤＋自然語言，MOSS-Image 就用 JSON。出圖分頁每一格的「提示詞」看得到實際送出的內容。"),
+      ((spec.prompt_format || "") === "anima" || (!(spec.prompt_format || "") && (spec.kind || "anima") === "anima"))
+        ? field("Anima 前綴標籤（漫畫出圖，放在最前面）", (() => {
+          const ta = h("textarea", { id: "comfy_anima_tags", rows: 2, style: "width:min(520px,100%)",
+            placeholder: pf.anima_tags ? `留空＝${pf.anima_tags}` : "留空＝內建", oninput: (e) => set("anima_tags", e.target.value) }, spec.anima_tags || "");
+          if (window.attachTagComplete) window.attachTagComplete(ta);
+          return ta;
+        })(), "品質、黑白漫畫的標籤；可以加 @畫師名。負向提示詞留空時，Anima 格式會用內建的負向。")
+        : "",
       field("預設 preset", h("div", { class: "row" },
         h("select", { style: "width:220px", onchange: (e) => set("default_preset", e.target.value) },
           [["", "（不指定：照 workflow 內建；不會自動挑第一個）"]].concat(Object.keys(spec.presets || {}).map((n) => [n, n]))
@@ -294,7 +311,7 @@ FE.PAGES.settings = async (ctx) => {
 
   const save = async () => {
     try {
-      const body = { executors: { default: form.default, providers: form.providers, remove: form.remove }, paths: form.paths, comfyui: form.comfyui, tagcomplete: form.tagcomplete, server: form.server };
+      const body = { executors: { default: form.default, providers: form.providers, remove: form.remove }, paths: form.paths, comfyui: form.comfyui, tagcomplete: form.tagcomplete, server: form.server, features: form.features };
       const r = await FE.api("/api/settings", { method: "PUT", body });
       if (window.clearTagCompleteCache) window.clearTagCompleteCache();
       toast(r.restart_required ? "已存檔。埠號要重新啟動工作台才會生效" : "設定已儲存"); refreshChip(); Executors.reload(); FE.route();
@@ -347,6 +364,13 @@ FE.PAGES.settings = async (ctx) => {
           h("button", { onclick: () => browse((p) => { tcForgeInput.value = p; form.tagcomplete.forge_dir = p; }, { dirs: true, start: form.tagcomplete.forge_dir }) }, "瀏覽…"))),
         h("div", { class: "small", style: (resolved.tag_csv || resolved.tag_zh_csv) ? "color:var(--ok)" : "color:var(--ink-2)" }, statusText));
     })(),
+    h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "漫畫（舊版）"),
+      h("div", { class: "small muted", style: "margin-bottom:8px" },
+        "頁漫改編已移到 Manga Studio。勾選後 T2VN 會重新顯示舊版漫畫分頁、匯入書時可以順便建漫畫專案、同步視覺卡時一併更新漫畫角色卡。"),
+      h("label", { class: "row small", style: "align-items:center;gap:6px" },
+        h("input", { type: "checkbox", checked: form.features.legacy_comic, onchange: (e) => { form.features.legacy_comic = e.target.checked; } }),
+        "啟用舊版漫畫（features.legacy_comic）"),
+      h("div", { class: "small muted" }, "按「儲存設定」後重新整理頁面，左導覽才會換。舊專案怎麼搬到 Manga Studio，見任一本書的「漫畫」頁。")),
     h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "伺服器"),
       field("工作台埠號", h("input", { type: "number", min: 1024, max: 65535, value: form.server.port, style: "width:100px", oninput: (e) => { form.server.port = Number(e.target.value); } }),
         `預設 7866；目前執行在 ${st.server.running_port ?? "?"}。改了要關掉工作台再啟動。`)));

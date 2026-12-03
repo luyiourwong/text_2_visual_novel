@@ -68,6 +68,8 @@ class Config:
     tag_csv: str = ""
     tag_zh_csv: str = ""
     forge_dir: str = ""
+    # 舊版漫畫（vendor/t2c）開關：漫畫已移到 Manga Studio，預設關閉（2026-12-03）
+    legacy_comic: bool = False
 
     # ------------------------------------------------------------ 查詢
 
@@ -155,6 +157,7 @@ def load_config(path: str | Path | None = None) -> Config:
 
 
 COMFY_KINDS = ("anima", "moss")
+COMFY_PROMPT_FORMATS = ("", "auto", "moss", "anima")   # ""＝沒寫＝auto
 
 
 def _parse_comfy_loras(value: Any, profile_key: str) -> list[dict[str, Any]]:
@@ -215,6 +218,14 @@ def _parse_comfy_profiles(value: Any) -> dict[str, dict[str, Any]]:
             raise ConfigError("comfyui.profiles.%s.default_preset「%s」不在 presets 裡（目前有：%s）"
                               % (key, default_preset, "、".join(presets) or "沒有"))
         loras = _parse_comfy_loras(entry.get("loras"), key)
+        # 提示詞格式（t2c 1.24.0 P3，只影響漫畫）：auto＝跟著 kind；anima_tags 是 Anima 格式最前面的標籤，空＝t2c 預設
+        prompt_format = str(entry.get("prompt_format") or "").strip().lower()
+        if prompt_format not in COMFY_PROMPT_FORMATS:
+            raise ConfigError("comfyui.profiles.%s.prompt_format 只能是 auto、moss 或 anima（目前是 %r）"
+                              % (key, entry.get("prompt_format")))
+        anima_tags = entry.get("anima_tags")
+        if anima_tags is not None and not isinstance(anima_tags, str):
+            raise ConfigError("comfyui.profiles.%s.anima_tags 要是文字（逗號分隔的標籤）" % key)
         out[key] = {
             "kind": kind,
             "workflow": str(entry.get("workflow") or ""),
@@ -223,6 +234,8 @@ def _parse_comfy_profiles(value: Any) -> dict[str, dict[str, Any]]:
             "default_preset": default_preset,
             "presets": presets,
             "loras": loras,
+            "prompt_format": prompt_format,
+            "anima_tags": str(anima_tags or "").strip(),
         }
     return out
 
@@ -291,6 +304,13 @@ def parse_config(raw: Any, base_dir: str | Path | None = None) -> Config:
     if not isinstance(tagcomplete, dict):
         raise ConfigError("tagcomplete must be a mapping")
 
+    features = raw.get("features") or {}
+    if not isinstance(features, dict):
+        raise ConfigError("features must be a mapping")
+    legacy_comic = features.get("legacy_comic", False)
+    if not isinstance(legacy_comic, bool):
+        raise ConfigError("features.legacy_comic must be true or false")
+
     config = Config(
         project_root=project_root,
         book_library=book_library,
@@ -312,6 +332,7 @@ def parse_config(raw: Any, base_dir: str | Path | None = None) -> Config:
         tag_csv=str(tagcomplete.get("tag_csv") or os.environ.get("T2X_TAGCOMPLETE_CSV", "").strip()).strip(),
         tag_zh_csv=str(tagcomplete.get("tag_zh_csv") or "").strip(),
         forge_dir=str(tagcomplete.get("forge_dir") or "").strip(),
+        legacy_comic=legacy_comic,
     )
     _check_overlap(config)
     return config

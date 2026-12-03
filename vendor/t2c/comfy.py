@@ -20,6 +20,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
+from . import promptfmt
 
 DATA = Path(__file__).resolve().parent / "data"
 DEFAULT_WORKFLOW = DATA / "moss_layout.api.json"
@@ -197,7 +198,8 @@ def resolve_profile(cfg, name=None, project_config=None):
                 "workflow": _workflow_file(cfg, comfy_cfg.get("workflow"), "moss", picked),
                 "models": _models(comfy_cfg.get("models"), "config.json 的 comfy.models"),
                 "presets": presets, "default_preset": str(comfy_cfg.get("default_preset") or "") or None,
-                "negative": "", "loras": _merge_project_loras([]), "base_url": base_url}
+                "negative": "", "prompt_format": "auto", "format": "moss", "anima_tags": "",
+                "loras": _merge_project_loras([]), "base_url": base_url}
     if picked not in table:
         raise ComfyError("找不到出圖 profile「%s」（config.json 的 comfy.profiles 有：%s；"
                          "用 comfy.default_profile 或 project.yaml 的 comfy_profile 指定）" % (picked, "、".join(table) or "無"))
@@ -210,13 +212,22 @@ def resolve_profile(cfg, name=None, project_config=None):
     negative = entry.get("negative", "")
     if negative is not None and not isinstance(negative, str):
         raise ComfyError("config.json 的 comfy.profiles.%s.negative 要是字串" % picked)
+    fmt_choice = str(entry.get("prompt_format") or "auto").strip().lower()
+    if fmt_choice not in promptfmt.FORMAT_CHOICES:
+        raise ComfyError("config.json 的 comfy.profiles.%s.prompt_format 要是 %s（目前：%r）"
+                         % (picked, "、".join(promptfmt.FORMAT_CHOICES), entry.get("prompt_format")))
+    anima_tags = entry.get("anima_tags", "")
+    if anima_tags is not None and not isinstance(anima_tags, str):
+        raise ComfyError("config.json 的 comfy.profiles.%s.anima_tags 要是字串" % picked)
+    fmt, _ = promptfmt.resolve({"kind": kind, "prompt_format": fmt_choice})
     base_loras = _loras(entry.get("loras"), "config.json 的 comfy.profiles.%s.loras" % picked)
     return {"name": picked, "kind": kind,
             "workflow": _workflow_file(cfg, entry.get("workflow"), kind, picked),
             "models": _models(entry.get("models"), "config.json 的 comfy.profiles.%s.models" % picked),
             "presets": _presets(entry.get("presets"), "config.json 的 comfy.profiles.%s.presets" % picked),
             "default_preset": str(entry.get("default_preset") or "") or None,
-            "negative": negative or "",
+            "negative": (negative or "").strip() or promptfmt.default_negative(fmt),   # anima 留空＝預設負向（P3）
+            "prompt_format": fmt_choice, "format": fmt, "anima_tags": (anima_tags or "").strip(),
             "loras": _merge_project_loras(base_loras),
             "base_url": base_url}
 

@@ -1194,7 +1194,8 @@
           filterHost,
           h("a", { class: "btn sm", href: `#/book/${encodeURIComponent(bookId)}/cast` }, "編輯角色名冊（表單）"),
           h("a", { class: "btn sm ghost", href: `#/book/${encodeURIComponent(bookId)}/assets` }, "去 VN 素材 →"),
-          h("a", { class: "btn sm ghost", href: `#/book/${encodeURIComponent(bookId)}/comic?tab=render` }, "去漫畫出圖 →")),
+          ((window.T2VN_FEATURES || {}).legacy_comic
+        ? h("a", { class: "btn sm ghost", href: `#/book/${encodeURIComponent(bookId)}/comic?tab=render` }, "去漫畫出圖（舊版）→") : "")),
         syncBar()),
       h("div", { style: "margin-top:8px;padding-top:8px;border-top:1px solid var(--line)" }, batchHost));
 

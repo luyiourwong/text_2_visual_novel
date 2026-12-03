@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 
-from . import cast, layout, look, styles
+from . import cast, layout, look, promptfmt, styles
 
 SHOT = {
     "extreme_wide": "extreme wide establishing shot",
@@ -90,6 +90,11 @@ def _subject(card):
     return "This character"
 
 
+def _gender(card):
+    """Anima 的人數標籤用（1girl／1boy／1other），判斷和 _subject 相同。"""
+    return {"She": "girl", "He": "boy"}.get(_subject(card), "other")
+
+
 def _side_text(side):
     return "in the center of the frame" if side == "center" else "on the %s side of the frame" % side
 
@@ -137,6 +142,44 @@ def bubble_error(project, bubble, cast):
         raise KeyError("說話的角色「%s」不在這一格（人在畫面外或透過通訊說話，對話框加 \"offscreen\": true）" % speaker)
 
 
+# 出圖分頁的「這一格的提示詞」（1.23.0）：分鏡格子的 prompt 欄位，由人在介面編輯，LLM 不會產生。
+#   add：接在自動產生的整格描述（summary.caption）後面；negative_add：接在負向提示詞後面。
+#   replace：整段取代送出的正向提示詞（原樣送出，不再跟著視覺聖經變）；negative_replace：整段取代負向。
+PROMPT_EDIT_KEYS = ("add", "negative_add", "replace", "negative_replace")
+
+
+def prompt_edit(panel):
+    """分鏡格子的 prompt 欄位 → 只留非空字串的 dict（沒有就是 {}）。格式不對丟 KeyError（compile 會轉成 CompileError）。"""
+    raw = panel.get("prompt")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise KeyError("prompt 要是物件（add、negative_add、replace、negative_replace）")
+    out = {}
+    for key, value in raw.items():
+        if key not in PROMPT_EDIT_KEYS:
+            raise KeyError("prompt 只能有 %s（多了「%s」）" % ("、".join(PROMPT_EDIT_KEYS), key))
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise KeyError("prompt.%s 要是文字" % key)
+        if value.strip():
+            out[key] = value.strip()
+    return out
+
+
+def final_negative(job, profile=None):
+    """送給 ComfyUI 的負向提示詞：專案的 negative（沒有就用 profile 的），再套這一格的 negative_add／negative_replace。"""
+    edit = job.get("prompt_edit") or {}
+    if edit.get("negative_replace"):
+        return edit["negative_replace"]
+    base = job.get("negative") or (profile or {}).get("negative") or ""
+    add = edit.get("negative_add") or ""
+    if not add:
+        return base
+    return "%s, %s" % (base.rstrip(" ,"), add) if base.strip() else add
+
+
 def compile_panel(project, page, panel, template_box, settings):
     """回傳一格的生圖工作：{id, page, slot, width, height, layout, prompt, negative, seeds}。"""
     pid = panel.get("id") or "p%03d_k%d" % (page["page"], panel["slot"])
@@ -165,6 +208,7 @@ def compile_panel(project, page, panel, template_box, settings):
         caption.append(NO_LETTERING)
 
         items = []
+        subjects = []          # P3：給 Anima 格式用的同一份內容（比例框＋逐字的外觀段），不送給 MOSS
         if location is not None:
             items.append({"label": "object", "caption": _sentence(look.look_en(location)) + " Background of the whole panel.",
                           "bbox": layout.to_moss_bbox([0, 0, 1, 1], width, height)})
@@ -173,6 +217,7 @@ def compile_panel(project, page, panel, template_box, settings):
         # 探索用（D2）＝待補的具名角色；臨時角色（D9）＝標了 extra 的龍套，可以出圖與選圖；
         # 帳單軌（D1）的指紋。這三件事以前混成一種，微5 把它們分開。
         explore, unresolved, fingerprints = [], [], {}
+        keys = {}              # P4：分鏡寫的 id → 指紋的鍵（卡片 id、"extra:<id>"；探索用是 None），過期清單判斷「補上卡片了」用
         for entry in chars:
             raw = entry.get("id")
             if raw in seen:
@@ -184,6 +229,7 @@ def compile_panel(project, page, panel, template_box, settings):
             box = entry.get("box", [0.25, 0.1, 0.75, 1])
             side = side_of_frame(layout.check_box(box)) if len(chars) >= 2 else None
             if grade == "missing":               # 解析失敗又沒有旗標：照樣算人數，沒有外觀可貼（探索用）
+                keys[raw] = None
                 explore.append(raw)
                 unresolved.append({"id": raw, "suggest": suggests})
                 continue
@@ -192,23 +238,33 @@ def compile_panel(project, page, panel, template_box, settings):
                 caption += [entry["pose"]] if entry.get("pose") else []
                 caption += ["Facial expression: " + entry["expression"]] if entry.get("expression") else []
                 fingerprints["extra:%s" % raw] = {"outfit": "extra", "parts": {"extra": ""}}
+                keys[raw] = "extra:%s" % raw
                 items.append({"label": "character", "caption": " ".join(_sentence(c) for c in caption),
                               "bbox": layout.to_moss_bbox(box, width, height)})
+                subjects.append({"kind": "character", "id": raw, "gender": "other", "box": list(box), "look": [EXTRA_LOOK],
+                                 "pose": entry.get("pose") or "", "expression": entry.get("expression") or ""})
                 continue
             card = project.characters[cid]
+            keys[raw] = cid
             outfit_id = entry.get("outfit") or "default"
             fingerprints[cid] = {"outfit": outfit_id, "parts": look.fingerprint(card, shot, outfit_id)}
             items.append({"label": "character", "caption": character_caption(card, entry, side, shot),
                           "bbox": layout.to_moss_bbox(box, width, height)})
+            subjects.append({"kind": "character", "id": cid, "gender": _gender(card), "box": list(box),
+                             "look": [part["text"] for part in look.caption_parts(card, shot, outfit_id)],
+                             "pose": entry.get("pose") or "", "expression": entry.get("expression") or ""})
         for obj in panel.get("objects") or []:
             items.append({"label": "object", "caption": _sentence(obj["caption"]),
                           "bbox": layout.to_moss_bbox(obj["box"], width, height)})
+            subjects.append({"kind": "object", "box": list(obj["box"]), "text": obj["caption"]})
         if settings.get("sfx_mode") == "moss":
             for sfx in panel.get("sfx") or []:
                 items.append({"label": "text", "caption": settings.get("sfx") or styles.resolve()["sfx"],
                               "text": sfx["text"], "bbox": layout.to_moss_bbox(sfx["box"], width, height)})
+                subjects.append({"kind": "text", "box": list(sfx["box"]), "text": sfx["text"]})
         for bubble in panel.get("bubbles") or []:
             bubble_error(project, bubble, seen)
+        edit = prompt_edit(panel)
     except (KeyError, layout.LayoutError) as error:
         raise CompileError("%s：%s" % (where, error.args[0] if error.args else error))
 
@@ -218,16 +274,24 @@ def compile_panel(project, page, panel, template_box, settings):
         "bbox_coord_space": layout.MOSS_COORD_SPACE,
         "bbox_format": layout.MOSS_BBOX_FORMAT,
     }
+    doc_caption = doc["summary"]["caption"]
     count = int(settings.get("candidates", 1))
     seeds = list(panel.get("seeds") or [])[:count]
     seeds += [_seed(pid, i, settings.get("seed_base", 0)) for i in range(len(seeds), count)]
-    prompt = json.dumps(doc, ensure_ascii=False)
+    auto_prompt = json.dumps(doc, ensure_ascii=False)
+    prompt = _moss_prompt(auto_prompt, edit)
+    if edit.get("add") and not edit.get("replace"):
+        doc = json.loads(prompt)
+    neg_edit = "|".join(edit.get(k, "") for k in ("negative_add", "negative_replace"))
     return {
         "id": pid, "page": page["page"], "slot": panel["slot"],
         "rect_px": list(rect), "width": width, "height": height,
-        "layout": doc, "prompt": prompt,
+        "layout": doc, "prompt": prompt, "auto_prompt": auto_prompt, "prompt_edit": edit,
+        # P3：moss_prompt 永遠是 MOSS 的 JSON（換格式時從這裡與 subjects 重算）；format 是 prompt／auto_prompt 目前的格式
+        "moss_prompt": auto_prompt, "subjects": subjects, "caption": doc_caption, "format": "moss",
         "negative": settings.get("negative", ""), "seeds": seeds,
         "explore": sorted(explore),
+        "cast": keys,
         # 待補的具名角色與「你是不是要對應到 X」的建議（D11 只給建議，不自動套用）
         "unresolved": unresolved,
         # 帳單軌：這一格用了哪幾段、每段的指紋（卡片改了就算得出哪幾格過期）
@@ -237,8 +301,51 @@ def compile_panel(project, page, panel, template_box, settings):
             "characters": fingerprints,
             "location": (_digest(look.look_en(location)) if location is not None else ""),
             "prompt": _digest(prompt),
+            # 1.23.0：人手動改的提示詞（沒改是空字串，舊的指紋也是空的，所以不會讓舊圖全部變過期）
+            "prompt_edit": _digest(edit.get("add", "") + "|" + edit.get("replace", "")) if (edit.get("add") or edit.get("replace")) else "",
+            "negative": _digest(neg_edit) if neg_edit.strip("|") else "",
+            # P3：提示詞格式（moss 是空字串，舊指紋沒有這個鍵也一樣，所以 MOSS 的圖不受影響）
+            "format": "",
         },
     }
+
+
+def _moss_prompt(auto_prompt, edit):
+    """MOSS 格式的送出內容：整段取代原樣送；追加接在 summary.caption 後面（JSON 結構不動）。"""
+    if edit.get("replace"):
+        return edit["replace"]
+    if edit.get("add"):
+        doc = json.loads(auto_prompt)                      # 複本：自動產生的那份不動
+        doc["summary"]["caption"] = ("%s %s" % (doc["summary"]["caption"], _sentence(edit["add"]))).strip()
+        return json.dumps(doc, ensure_ascii=False)
+    return auto_prompt
+
+
+def apply_format(job, profile=None):
+    """依出圖 profile 把這一格的 prompt／auto_prompt 換成那種格式（P3；就地修改並回傳 job）。
+
+    profile：comfy.resolve_profile 的結果；None＝moss（和 1.23.0 以前一樣）。可以重複呼叫、換來換去。
+    指紋的 format 記下格式（anima 連前綴標籤一起），prompt 跟著實際送出的內容變；所以 Anima 的圖換格式後會過期，
+    MOSS 的圖 format 是空字串、prompt 不變，不受影響。"""
+    fmt, tags = promptfmt.resolve(profile)
+    edit = job.get("prompt_edit") or {}
+    moss = job.get("moss_prompt") or job["auto_prompt"]
+    if fmt == "anima":
+        auto = promptfmt.anima(job.get("caption", ""), job.get("subjects") or [], tags)
+        prompt = edit["replace"] if edit.get("replace") else promptfmt.append(auto, edit.get("add"), fmt)
+    else:
+        auto, prompt = moss, _moss_prompt(moss, edit)
+    job.update(auto_prompt=auto, prompt=prompt, format=fmt, moss_prompt=moss)
+    fp = job.setdefault("fingerprint", {})
+    fp["prompt"] = _digest(prompt)
+    fp["format"] = "anima|%s" % _digest(tags) if fmt == "anima" else ""
+    return job
+
+
+def apply_formats(jobs, profile=None):
+    for job in jobs:
+        apply_format(job, profile)
+    return jobs
 
 
 def compile_chapter(project, storyboard, pages_data=None, only_page=None, overrides=None):
@@ -287,7 +394,7 @@ def save_job(build_dir, job):
     t2c_version：寫這份檔的 t2c 版本（出圖或補記指紋時；V1f-3），只供對照紀錄，過期判斷不看它。"""
     from . import __version__
     path = build_dir / ("%s.prompt.json" % job["id"])
-    data = {k: v for k, v in job.items() if k != "prompt"}
+    data = {k: v for k, v in job.items() if k not in ("prompt", "auto_prompt", "moss_prompt")}
     data["t2c_version"] = __version__
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return path

@@ -6,7 +6,7 @@
 import json
 from pathlib import Path
 
-from . import comfy, modelhub
+from . import comfy, modelhub, promptfmt
 
 
 def load(path=None, root=None):
@@ -117,9 +117,12 @@ def _validate_comfy(comfy_cfg):
         for block in ("models", "presets"):
             if block in entry and not isinstance(entry[block], dict):
                 raise ValueError("comfy.profiles.%s.%s 要是物件" % (name, block))
-        for key in ("workflow", "negative", "default_preset"):
+        for key in ("workflow", "negative", "default_preset", "prompt_format", "anima_tags"):
             if key in entry and not isinstance(entry[key], str):
                 raise ValueError("comfy.profiles.%s.%s 要是字串" % (name, key))
+        fmt = str(entry.get("prompt_format") or "auto").strip().lower()
+        if fmt not in promptfmt.FORMAT_CHOICES:
+            raise ValueError("comfy.profiles.%s.prompt_format 要是 %s（目前：%r）" % (name, "、".join(promptfmt.FORMAT_CHOICES), entry.get("prompt_format")))
         if "loras" in entry and not isinstance(entry["loras"], list):
             raise ValueError("comfy.profiles.%s.loras 要是一串物件（[{name, strength, on}]）" % name)
     default = str(comfy_cfg.get("default_profile") or "").strip()

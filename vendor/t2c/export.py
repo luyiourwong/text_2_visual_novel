@@ -60,7 +60,25 @@ def chapter_pages(project, chapter, page=None):
     if stale:
         warnings.append("第 %s 頁的 PNG 比分鏡、選圖或嵌字微調舊，可能不是最新的；要的話先重新輸出頁面"
                         % "、".join(str(n) for n in stale))
+    explore = explore_note(project, chapter, [n for n, _ in pages])
+    if explore:
+        warnings.append(explore)
     return pages, warnings
+
+
+def explore_note(project, chapter, numbers=None):
+    """P4（D30）：要輸出的頁裡有幾格用的是沒有卡片的角色（探索用）→ 一句提醒；不阻擋輸出。
+    分鏡編不過就不提醒（組版與分鏡頁自己會報錯）。numbers＝只看這幾頁（None＝整章）。"""
+    from . import stale
+    from .compile import CompileError
+    try:
+        rows = stale.explore_panels(project, chapter)
+    except CompileError:
+        return ""
+    if numbers is not None:
+        wanted = {int(n) for n in numbers}
+        rows = [row for row in rows if int(row["page"]) in wanted]
+    return stale.explore_warning(rows)
 
 
 def default_meta(project, chapter, page=None):

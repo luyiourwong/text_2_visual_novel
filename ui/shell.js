@@ -16,6 +16,16 @@
     return nameCache.get(bookId);
   }
 
+  // 設定只抓一次：頂列連結（suite）與舊版漫畫開關（features.legacy_comic）都用它；改開關後頁面會重新載入。
+  const settingsReady = FE.api("/api/settings").then((st) => {
+    window.T2VN_FEATURES = (st && st.features) || {};
+    return st || {};
+  }).catch(() => {
+    window.T2VN_FEATURES = {};
+    return {};
+  });
+
+  // 舊版漫畫（features.legacy_comic 開啟時才出現在左導覽）
   const COMIC_TABS = [
     ["project", "專案與設定"],
     ["layouts", "分鏡版型"],
@@ -26,6 +36,28 @@
     ["pages", "頁面與輸出"],
   ];
 
+  function comicNav(base, legacy) {
+    if (!legacy) {
+      return [
+        { group: "漫畫（Comic）" },
+        { label: "已移到 Manga Studio", href: `${base}/comic`, page: ["book/:id/comic", "book/:id/comic-move"] },
+      ];
+    }
+    return [
+      { group: "漫畫（舊版，建議改用 MS）" },
+      { label: "轉移到 Manga Studio", href: `${base}/comic-move`, page: "book/:id/comic-move" },
+      ...COMIC_TABS.map(([key, label]) => ({
+        label,
+        href: `${base}/comic?tab=${key}`,
+        active: (r) => {
+          if (r.page !== "book/:id/comic") return false;
+          const cur = (r.query && r.query.tab) || (r.args && r.args[0]) || FE.store.get("comic_tab", "project") || "project";
+          return cur === key;
+        },
+      })),
+    ];
+  }
+
   async function navItems(route) {
     const parts = route.parts || [];
     const bookId = parts[0] === "book" ? parts[1] : null;
@@ -33,6 +65,8 @@
     if (bookId) {
       const title = await bookName(bookId);
       const base = "#/book/" + bookId;
+      const st = await settingsReady;
+      const legacy = Boolean(((st && st.features) || {}).legacy_comic);
       items.push(
         { group: `${title} · 共用資源` },
         { label: "總覽", href: `${base}/overview`, page: "book/:id/overview" },
@@ -46,16 +80,7 @@
         { label: "語音", href: `${base}/voice`, page: "book/:id/voice" },
         { label: "匯出 Ren'Py", href: `${base}/export`, page: "book/:id/export" },
 
-        { group: "漫畫（Comic）" },
-        ...COMIC_TABS.map(([key, label]) => ({
-          label,
-          href: `${base}/comic?tab=${key}`,
-          active: (r) => {
-            if (r.page !== "book/:id/comic") return false;
-            const cur = (r.query && r.query.tab) || (r.args && r.args[0]) || FE.store.get("comic_tab", "project") || "project";
-            return cur === key;
-          },
-        }))
+        ...comicNav(base, legacy)
       );
     }
     items.push({ group: "系統" });
@@ -137,12 +162,20 @@
     hidden: true,
     title: "回到 Novel Studio 編輯原著與設定集",
   }, "Novel Studio ↗");
+  const msLink = h("a", {
+    class: "chip",
+    href: "#",
+    target: "manga_studio",
+    rel: "noopener",
+    hidden: true,
+    title: "到 Manga Studio 做漫畫（漫畫功能已從 T2VN 移出）",
+  }, "Manga Studio ↗");
   if (window.T2Themes) T2Themes.init();
   const themeBtn = window.T2Themes ? T2Themes.button("chip") : "";
   const chip = h("a", { class: "chip", href: "#/settings", "data-llm-chip": "", title: "AI 設定" }, "AI");
-  const topSlot = h("div", { class: "row", style: "gap:6px;align-items:center" }, themeBtn, suiteLink, nsLink, chip);
+  const topSlot = h("div", { class: "row", style: "gap:6px;align-items:center" }, themeBtn, suiteLink, nsLink, msLink, chip);
 
-  FE.api("/api/settings").then((st) => {
+  settingsReady.then((st) => {
     const suite = (st && st.suite) || {};
     if (suite.suite_url) {
       suiteLink.href = suite.suite_url + "/";
@@ -151,6 +184,10 @@
     if (suite.ns_url) {
       nsLink.href = suite.ns_url + "/";
       nsLink.hidden = false;
+    }
+    if (suite.ms_url) {
+      msLink.href = suite.ms_url + "/";
+      msLink.hidden = false;
     }
   }).catch(() => {});
 

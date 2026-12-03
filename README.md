@@ -5,7 +5,9 @@
 你給它小說文字（或直接接上 [novel-studio](https://github.com/yamasoo/novel-studio) 書庫），它幫你拆出章綱、角色、場景與台詞，讓你在瀏覽器裡逐句校對、管理角色外觀、用 ComfyUI 出圖與配樂配音，最後輸出：
 
 - **視覺小說線（VN）**：可執行的 **Ren'Py 專案**（或免安裝的 HTML 可玩原型）
-- **漫畫線（Comic）**：逐頁組版與嵌字的 **PDF／CBZ／單頁 PNG 壓縮檔（ZIP）**
+- **漫畫線（Comic，舊版）**：逐頁組版與嵌字的 **PDF／CBZ／單頁 PNG 壓縮檔（ZIP）**
+
+> **漫畫已移到 Manga Studio（2026-12-03）**：新的頁漫改編請改用 Manga Studio。T2VN 內嵌的漫畫線預設關閉，需要時可在設定頁**一鍵啟用**；舊漫畫專案可以整份搬到 Manga Studio。見下方〈[漫畫已移到 Manga Studio](#漫畫已移到-manga-studio)〉。
 
 這是一套「人在迴路」的工作台：AI 做粗活，你做判斷。原稿永遠**唯讀不改**，所有產出集中在 `works/`，隨時可重跑單章、單頁或單格。
 
@@ -20,7 +22,7 @@ flowchart LR
   A[小說 TXT / DOCX / EPUB<br/>或 novel-studio 書庫] --> B[共用資源<br/>角色外觀卡 / 地點與時代背景]
   B --> C[VN 線：標註 → 校對<br/>立繪 / 背景 / BGM / 語音]
   C --> D[Ren'Py 專案 / HTML 原型]
-  B --> E[漫畫線：切對話 → 規劃 → 劇本 → 分鏡<br/>出圖 → 嵌字 → 組版]
+  B -.-> E[漫畫線（舊版，預設關閉）：切對話 → 規劃 → 劇本 → 分鏡<br/>出圖 → 嵌字 → 組版]
   E --> F[PDF / CBZ / PNG ZIP]
 ```
 
@@ -46,7 +48,7 @@ flowchart LR
 ### 2. 視覺小說線（VN）
 | 階段 | 你做什麼 | 它做什麼 |
 |---|---|---|
-| **匯入** | 選 `novel-studio` 書庫（v2／v3）或丟 TXT／MD／DOCX／EPUB | 自動拆章、編段落號、建議書 ID；可一鍵同時啟用漫畫線 |
+| **匯入** | 選 `novel-studio` 書庫（v2／v3）或丟 TXT／MD／DOCX／EPUB | 自動拆章、編段落號、建議書 ID；開了舊版漫畫時可順便建漫畫專案 |
 | **理解** | 按「抽取章綱與角色」 | 讀出章綱、情節點、角色表與初登場章節 |
 | **標註** | 按「AI 標註（轉 VN 劇本）」 | 拆出分場、旁白、說話者、表情與演出效果 |
 | **校對** | 左原文、右劇本逐句修 | 標出推斷的說話者（`?`）、漏掉的敘述與改寫提醒 |
@@ -54,7 +56,9 @@ flowchart LR
 | **音樂與語音** | 選氣氛、配聲線 | 產生 BGM／環境音；可用 **sherpa-onnx 固定聲線**逐句配音（CPU、免 ComfyUI），輸出 OGG 與 `VoiceMap.json` |
 | **匯出 Ren'Py** | 填一次 Ren'Py SDK 路徑 | 產生可執行的 Ren'Py 專案（或免 SDK 的 HTML 可玩原型），檢查缺素材與缺字 |
 
-### 3. 漫畫線（頁漫）
+### 3. 漫畫線（頁漫，舊版）
+> 預設關閉。漫畫已移到 Manga Studio；要在 T2VN 繼續用，到「設定 → 一般與路徑 → 漫畫（舊版）」勾選，或在任一本書的「漫畫」頁按「一鍵啟用舊版漫畫」。
+
 漫畫引擎內嵌 `vendor/t2c`（來自 [text2comics](https://github.com/yamasoo/text2comics)，MIT），直接吃共用角色外觀卡與地點設定：
 
 | 分頁 | 功能重點 |
@@ -75,6 +79,48 @@ flowchart LR
 ![《示範》示範主選單](docs/images/readme/sample_menu.jpg)
 
 *同一個 Ren'Py 專案的主選單；背景圖也是管線產出的素材。*
+
+---
+
+## 漫畫已移到 Manga Studio
+
+2026-12-03 起，頁漫改編（分鏡、出圖、嵌字、組版輸出）由 **Manga Studio** 負責，T2VN 專心做視覺小說。Manga Studio 直接從 novel-studio 書庫唯讀匯入正文與角色視覺卡，另外還有漫畫翻譯嵌字與分鏡切格萃取。
+
+**角色設定的正本**是 novel-studio 的視覺卡：T2VN 外觀卡與 Manga Studio 角色卡各自從它衍生、各自可以微調，兩邊不互相同步。
+
+### 把 T2VN 的舊漫畫專案搬到 Manga Studio
+
+舊專案放在 `works/<book_id>/comic/<project_id>/`。在 Manga Studio 的資料夾執行它附的搬移工具（先試跑、再正式搬）：
+
+```powershell
+cd E:\manga-studio
+.venv\Scripts\python.exe tools\import_t2vn_comics.py "E:\text_2_visual_novel\works" --dry-run
+.venv\Scripts\python.exe tools\import_t2vn_comics.py "E:\text_2_visual_novel\works"
+# 只搬一本：加 --book <book_id>
+```
+
+- **整份複製**：分鏡、出圖、選圖（`picks/`）、嵌字（`letters/`）、`plan/`、`scenes/`、自訂版型與 `settings.json` 都會帶過去，Manga Studio 的專案 ID 是「書 ID-專案 ID」。
+- **原資料夾不動**：工具只讀 T2VN 的資料，不改不刪；重跑會略過已搬過的專案。
+- **搬完是兩份副本**：之後在哪一邊改，就只改那一邊。確認 Manga Studio 裡都正常後，再自己決定要不要刪 T2VN 的舊資料夾。
+- 每本書的「漫畫」頁會列出這本書的舊專案路徑與對應指令，可以直接複製。
+
+### 仍要在 T2VN 使用舊版漫畫
+
+一鍵就能開回來，兩個地方都可以切：
+
+- 任一本書左導覽的「漫畫」→「**一鍵啟用舊版漫畫**」
+- 「設定 → 一般與路徑 → **漫畫（舊版）**」勾選後儲存
+
+開啟後：左導覽回到完整的漫畫分頁（專案、版型、章節、分鏡、出圖、嵌字、頁面與輸出）；匯入書時可以順便建漫畫專案；從書庫同步視覺卡時，也會一併更新這本書漫畫專案的角色卡。關閉時這三件事都不做，舊專案資料夾原樣保留。
+
+開關存在 `config.yaml`：
+
+```yaml
+features:
+  legacy_comic: true   # 預設 false（不寫就是關閉）
+```
+
+舊版漫畫之後可能移除，新作品建議直接在 Manga Studio 做。
 
 ---
 
@@ -143,10 +189,10 @@ cd text_2_visual_novel
 - **一般與路徑**：用「瀏覽…」選作品存放位置、書庫位置，與選填的 TagComplete CSV 路徑
 
 接著在網頁上：
-1. **書架** → 匯入一本書（可選擇前往 VN 或一鍵啟用漫畫線）
+1. **書架** → 匯入一本書（開了舊版漫畫時，可順便建立漫畫專案）
 2. **角色與外觀／地點與設定集** → 從書庫同步視覺卡與世界觀，或批次 AI 草擬角色外觀
 3. **VN 線**：章節抽取 → AI 標註 → 逐句校對 → 素材與畫風出圖 →（選配）音樂與語音 → 匯出 Ren'Py／HTML 原型
-4. **漫畫線**：專案設定畫風與 LoRA → 章節跑四個文字階段 → 分鏡確認 → 出圖選圖 → 嵌字調對話框與狀聲詞 → 組版下載 PDF／CBZ／PNG ZIP
+4. **漫畫線（舊版，需先啟用）**：專案設定畫風與 LoRA → 章節跑四個文字階段 → 分鏡確認 → 出圖選圖 → 嵌字調對話框與狀聲詞 → 組版下載 PDF／CBZ／PNG ZIP
 
 ---
 
@@ -167,10 +213,10 @@ cd text_2_visual_novel
 不會。書庫資料夾嚴格唯讀，所有產出都寫在 `works/`。
 
 **Q：可以只做劇本、不做美術，或只做漫畫不做 VN 嗎？**
-都可以。VN 與漫畫兩條線完全獨立，缺素材的 VN 也會自動用佔位圖補上。
+都可以。VN 與漫畫兩條線完全獨立，缺素材的 VN 也會自動用佔位圖補上。只做漫畫的話建議直接用 Manga Studio。
 
 **Q：出圖模型與 LoRA 可以怎麼配？**
-在「設定 → ComfyUI（出圖）」可以建多組 profile（**Anima**／**MOSS-Image**），每個 profile 支援 preset 加速 LoRA ＋ 多條附加 LoRA（含 VN 觸發詞）；漫畫各專案還能各自指定 `comfy_profile`、畫風預設集與專案專屬 LoRA（疊加或取代）。
+在「設定 → ComfyUI（出圖）」可以建多組 profile（**Anima**／**MOSS-Image**），每個 profile 支援 preset 加速 LoRA ＋ 多條附加 LoRA（含 VN 觸發詞）；漫畫各專案還能各自指定 `comfy_profile`、畫風預設集與專案專屬 LoRA（疊加或取代）。每個 profile 也可以設「提示詞格式」（自動／MOSS 的 JSON／Anima 的標籤＋句子）與 Anima 前綴標籤；漫畫出圖分頁每一格的「提示詞」看得到實際送出的內容，也可以追加或整段取代。角色還沒有卡片的格（探索用）照樣能選圖、組版，補上卡片後會自動列成過期。
 
 ---
 

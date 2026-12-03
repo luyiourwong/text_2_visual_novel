@@ -1,7 +1,7 @@
 """組版：把每格選好的圖裁進格子、畫框、排成一整頁 PNG。
 
 資料與規則見 docs/02_資料格式.md 第 8、9 節：
-- picks/chNNN.json 記每格選哪張候選（image）與裁切焦點（focus、zoom）。
+- picks/chNNN.json 記每格選哪張候選（image）與裁切焦點（focus、zoom）；選圖時還沒有卡片的角色記在 explore（P4）。
 - 格子位置來自 t2c/data/pages.json 的模板（比例），換算成像素只在 layout.panel_rect_px() 做。
 - 只用標準函式庫與 Pillow（核心規則：不依賴 FastAPI、fekit）。
 """
@@ -42,7 +42,10 @@ def pages_dir(project, chapter):
 
 
 def check_pick(panel_id, entry):
-    """驗證並整理一筆選圖：回傳 {"image", "focus", "zoom"}（focus、zoom 補預設）。"""
+    """驗證並整理一筆選圖：回傳 {"image", "focus", "zoom"}（focus、zoom 補預設）。
+
+    P4（D30）：選圖時這一格還有角色沒有卡片，就多一個 explore（那幾個角色 id，排序過）；
+    之後補上卡片，過期清單會把這一格列出來（stale.chapter）。沒有缺卡就不寫這個鍵（舊的 picks 不用改）。"""
     where = "picks 的「%s」" % panel_id
     if not isinstance(entry, dict):
         raise ComposeError("%s 要是 {image, focus, zoom} 的形式" % where)
@@ -62,7 +65,13 @@ def check_pick(panel_id, entry):
         raise ComposeError("%s：zoom 要是數字，目前是 %r" % (where, entry.get("zoom")))
     if not (ZOOM_MIN <= zoom <= ZOOM_MAX):
         raise ComposeError("%s：zoom 要在 %g–%g 之間，目前是 %g" % (where, ZOOM_MIN, ZOOM_MAX, zoom))
-    return {"image": image, "focus": [fx, fy], "zoom": zoom}
+    out = {"image": image, "focus": [fx, fy], "zoom": zoom}
+    explore = entry.get("explore")
+    if explore not in (None, []):
+        if not isinstance(explore, list) or not all(isinstance(x, str) and x for x in explore):
+            raise ComposeError("%s：explore 要是角色 id 的清單（選圖時還沒有卡片的角色），目前是 %r" % (where, explore))
+        out["explore"] = sorted(set(explore))
+    return out
 
 
 def load_picks(project, chapter):

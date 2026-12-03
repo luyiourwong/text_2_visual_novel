@@ -43,7 +43,7 @@ READABLE_TEXT = [
     re.compile(r"\b(titles?|headlines?|slogans?|lettering|words|text)\b", re.I),                       # 標題、標語、字
 ]
 
-PANEL_KEYS = {"slot", "id", "shot", "angle", "location", "scene", "characters", "objects", "sfx", "bubbles", "seeds", "effect", "border"}
+PANEL_KEYS = {"slot", "id", "shot", "angle", "location", "scene", "characters", "objects", "sfx", "bubbles", "seeds", "effect", "border", "prompt"}
 CHAR_KEYS = {"id", "outfit", "pose", "expression", "box", "extra"}   # extra：臨時角色旗標（D9）
 BUBBLE_KEYS = {"kind", "speaker", "text", "anchor", "offscreen"}
 
@@ -167,10 +167,10 @@ def check_panel(project, page_no, panel):
         if grade == "card" and "extra" in entry:
             issues.append(Issue("warn", where, "角色「%s」已經有卡片，extra 旗標沒有作用（會忽略）" % raw))
         if grade == "missing":
-            # D9：解析失敗又沒有旗標＝待補的具名角色，那一格維持探索用（不進選圖、頁面與過期清單）。
+            # D9：解析失敗又沒有旗標＝待補的具名角色，那一格是探索用（D30：可以選圖、進頁面，補上卡片後列成過期）。
             # 龍套標 "extra": true 就能出圖與選圖；名字寫錯就改 id 或補別名（D11 只給建議）。
             hint = ("；你是不是要對應到「%s」？" % "」或「".join(suggests)) if suggests else ""
-            issues.append(Issue("warn", where, "角色「%s」還沒有卡片（現有：%s）：這一格會標成探索用，不進選圖／頁面／過期清單。龍套請標 \"extra\": true；名字寫錯就改 id 或把拼法補進別名%s"
+            issues.append(Issue("warn", where, "角色「%s」還沒有卡片（現有：%s）：這一格會標成探索用（外觀是猜的；可以先選圖，補上卡片後會列成過期）。龍套請標 \"extra\": true；名字寫錯就改 id 或把拼法補進別名%s"
                                 % (raw, "、".join(project.characters) or "無", hint)))
             if raw in cast_ids:
                 issues.append(Issue("error", where, "角色「%s」在同一格出現兩次" % raw))

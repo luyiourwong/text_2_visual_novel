@@ -63,15 +63,15 @@ function libraryTab(data, state) {
 function importLibrary(entry) {
   const nameInput = h("input", { value: entry.title || entry.dir_name, style: "width:100%", "data-autofocus": "" });
   const idInput = h("input", { value: entry.suggested_id || "", placeholder: "留空自動產生", style: "width:100%" });
-  const initComicBox = h("input", { type: "checkbox", checked: FE.store.get("import_init_comic", true) });
+  // 舊版漫畫（設定開了 features.legacy_comic 才出現）；平常漫畫在 Manga Studio
+  const legacyComic = Boolean((window.T2VN_FEATURES || {}).legacy_comic);
+  const initComicBox = h("input", { type: "checkbox", checked: FE.store.get("import_init_comic", false) });
   initComicBox.onchange = () => FE.store.set("import_init_comic", initComicBox.checked);
-
   const run = async (close, goComic) => {
     const id = idInput.value.trim();
     if (id && !/^[a-z][a-z0-9_]{1,30}$/.test(id)) {
       return toast("內部 ID 只能用小寫英文、數字、底線，並以英文字母開頭（2–31 字）；或直接留空自動產生", "bad");
     }
-    const initComic = goComic || initComicBox.checked;
     close();
     try {
       const r = await FE.api("/api/import/library", {
@@ -80,12 +80,12 @@ function importLibrary(entry) {
           book_id: id,
           display_name: nameInput.value.trim() || entry.title || entry.dir_name,
           lang: entry.lang || "",
-          init_comic: initComic,
+          init_comic: legacyComic && (goComic || initComicBox.checked),
         },
       });
       const vc = r.visual_cards && r.visual_cards.created ? r.visual_cards.created.length : 0;
-      toast("匯入完成" + (vc ? `（已帶入 ${vc} 張視覺卡）` : "") + (r.comic_project ? "（已建立漫畫專案）" : ""), "ok");
-      FE.go(goComic ? `#/book/${encodeURIComponent(r.book_id)}/comic` : `#/book/${encodeURIComponent(r.book_id)}`);
+      toast("匯入完成" + (vc ? `（已帶入 ${vc} 張視覺卡）` : "") + (r.comic_project ? "（已建立舊版漫畫專案）" : ""), "ok");
+      FE.go(goComic && legacyComic ? `#/book/${encodeURIComponent(r.book_id)}/comic` : `#/book/${encodeURIComponent(r.book_id)}`);
     } catch (error) { fail(error); }
   };
 
@@ -93,14 +93,14 @@ function importLibrary(entry) {
     title: "匯入書庫書籍",
     body: h("div", { class: "stack" },
       h("div", {}, h("div", { class: "small muted" }, "顯示書名"), nameInput),
-      h("label", { class: "row small", style: "align-items:center;gap:6px" }, initComicBox, "同時建立漫畫專案（並同步角色卡，之後 VN 與漫畫共用同一份原著與角色）"),
+      legacyComic ? h("label", { class: "row small", style: "align-items:center;gap:6px" }, initComicBox, "同時建立舊版漫畫專案（建議改到 Manga Studio 做漫畫）") : "",
       h("details", {},
         h("summary", { class: "small muted", style: "cursor:pointer" }, `進階：自訂內部 ID（預設 ${entry.suggested_id || "自動產生"}）`),
         h("div", { style: "margin-top:6px" }, idInput, h("div", { class: "small muted" }, "一般不需要修改；留空會自動產生不重複的英文 ID。")))),
     foot: (close) => [
       h("button", { class: "btn", type: "button", onclick: () => close() }, "取消"),
-      h("button", { class: "btn", type: "button", onclick: () => run(close, true) }, "匯入並前往漫畫"),
-      h("button", { class: "btn btn-primary", type: "button", onclick: () => run(close, false) }, "匯入（前往 VN）"),
+      legacyComic ? h("button", { class: "btn", type: "button", onclick: () => run(close, true) }, "匯入並前往舊版漫畫") : "",
+      h("button", { class: "btn btn-primary", type: "button", onclick: () => run(close, false) }, "匯入"),
     ],
   });
 }
@@ -143,7 +143,8 @@ function previewTable(data, form) {
   const firstSrc = (data.sources && data.sources[0] && data.sources[0].name) ? data.sources[0].name.replace(/\.[^.]+$/, "") : "";
   const nameInput = h("input", { value: firstSrc, placeholder: "書名（可中文）", style: "width:200px" });
   const bookId = h("input", { placeholder: "內部 ID（留空自動產生）", pattern: "[a-z][a-z0-9_]{1,30}", style: "width:180px" });
-  const initComicBox = h("input", { type: "checkbox", checked: FE.store.get("import_init_comic", true) });
+  const legacyComic = Boolean((window.T2VN_FEATURES || {}).legacy_comic);
+  const initComicBox = h("input", { type: "checkbox", checked: FE.store.get("import_init_comic", false) });
   initComicBox.onchange = () => FE.store.set("import_init_comic", initComicBox.checked);
   const rows = data.chapters.map((c) => h("tr", {},
     h("td", {}, h("input", { type: "checkbox", checked: true, onchange: (e) => { e.target.checked ? skip.delete(c.no) : skip.add(c.no); } })),
@@ -160,12 +161,12 @@ function previewTable(data, form) {
         body: {
           files: form.files, paths: form.paths, text: form.text,
           book_id: id, display_name: nameInput.value.trim() || id,
-          init_comic: goComic || initComicBox.checked,
+          init_comic: legacyComic && (goComic || initComicBox.checked),
           opts: { ...form.opts, skip: [...skip], titles },
         },
       });
-      toast("匯入完成" + (r.comic_project ? "（已建立漫畫專案）" : ""), "ok");
-      FE.go(goComic ? `#/book/${r.book_id}/comic` : `#/book/${r.book_id}`);
+      toast("匯入完成" + (r.comic_project ? "（已建立舊版漫畫專案）" : ""), "ok");
+      FE.go(goComic && legacyComic ? `#/book/${r.book_id}/comic` : `#/book/${r.book_id}`);
     } catch (error) { fail(error); }
   };
   return h("div", {},
@@ -175,9 +176,9 @@ function previewTable(data, form) {
     h("div", { class: "row" },
       nameInput,
       bookId,
-      h("label", { class: "row small", style: "align-items:center;gap:4px" }, initComicBox, "同時建立漫畫專案"),
+      legacyComic ? h("label", { class: "row small", style: "align-items:center;gap:4px" }, initComicBox, "同時建立舊版漫畫專案") : "",
       h("button", { class: "primary", onclick: () => commit(false) }, `匯入 ${data.chapters.length} 章`),
-      h("button", { onclick: () => commit(true) }, "匯入並前往漫畫")));
+      legacyComic ? h("button", { onclick: () => commit(true) }, "匯入並前往舊版漫畫") : ""));
 }
 
 function fileToBase64(file) {

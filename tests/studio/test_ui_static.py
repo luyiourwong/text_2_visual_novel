@@ -61,8 +61,9 @@ def test_comic_page_offers_cbz_and_settings():
 
 def test_comic_page_offers_per_panel_render():
     # 第四段：只補某一格／某一頁與候選張數（t2c 的 chapter_jobs 支援，宿主端點原本沒接）。
+    # 2026-12-02 照 t2c 1.23.0 改名：「畫到 N 張」（固定 seed、已經有的跳過）、「再加 N 張」（新 seed）。
     text = (UI / "page_comic.js").read_text(encoding="utf-8")
-    assert "補這一格" in text and "補這一頁" in text
+    assert "畫到 ${target()} 張" in text and "再加 1 張" in text and "頁畫到" in text
     assert "候選張數" in text and "comic_render_candidates" in text
     assert "panel: row.id" in text and "page: row.page" in text
 
@@ -198,7 +199,17 @@ def test_b2_scroll_reduction_ui_hooks():
     assert "page-head-sticky" in settings and 'TAB_KEY = "settings_tab"' in settings
     assert '["ai", "AI 執行者"]' in settings and '["comfy", "ComfyUI（出圖）"]' in settings and '["general", "一般與路徑"]' in settings
     shell = (UI / "shell.js").read_text(encoding="utf-8")
-    assert "共用資源" in shell and "視覺小說（VN）" in shell and "漫畫（Comic）" in shell and "COMIC_TABS" in shell
+    assert "共用資源" in shell and "視覺小說（VN）" in shell and "漫畫（Comic）" in shell
+    # 2026-12-03：漫畫移到 Manga Studio。預設左導覽只剩指路項目；features.legacy_comic 開啟才列出舊版漫畫分頁。
+    # 頂列有 MS_URL 才顯示 Manga Studio ↗
+    assert "已移到 Manga Studio" in shell and "suite.ms_url" in shell
+    assert "COMIC_TABS" in shell and "legacy_comic" in shell and "comic-move" in shell
+    comic = (UI / "page_comic.js").read_text(encoding="utf-8")
+    assert 'FE.PAGES["book/:id/comic-move"]' in comic and "renderComicMove" in comic
+    assert "import_t2vn_comics.py" in comic and "--dry-run" in comic and "一鍵啟用舊版漫畫" in comic
+    assert "features: { legacy_comic: turnOn }" in comic and "return legacyComicPage(ctx)" in comic
+    settings_js = (UI / "page_settings.js").read_text(encoding="utf-8")
+    assert "漫畫（舊版）" in settings_js and "features: form.features" in settings_js
     overview = (UI / "page_overview.js").read_text(encoding="utf-8")
     assert "overview-grid" in overview and "scroll-table" in overview
     appearance = (UI / "page_appearance.js").read_text(encoding="utf-8")
@@ -207,7 +218,7 @@ def test_b2_scroll_reduction_ui_hooks():
 def test_comic_render_settings_apply_to_render_and_fill():
     # 2026-12-01（照 t2c 1.18.0）：出圖 profile、出圖預設、候選張數放同一列，整章出圖、補頁、補格都用這一組。
     text = (UI / "page_comic.js").read_text(encoding="utf-8")
-    assert "出圖設定（整章出圖、補這一頁、補這一格都用這一組）" in text
+    assert "出圖設定（整章出圖、畫到 N 張、再加 N 張都用這一組）" in text
     assert "comic_render_profile" in text and "comic_render_preset" in text and "comic_render_candidates" in text
     run = text[text.index("async function runRender"):text.index("/* 組版＋嵌字")]
     assert "payload.profile = renderProfile" in run and "payload.preset = renderPreset" in run
@@ -224,9 +235,8 @@ def test_comic_storyboard_nav_prev_next_then_select():
 
 
 def test_comic_layouts_tab_sits_between_project_and_chapter():
-    # 2026-12-01（t2c 1.19.0）：左欄漫畫組與頁內分頁都把「分鏡版型」放在專案與章節之間。
-    shell = (UI / "shell.js").read_text(encoding="utf-8")
-    assert '["project", "專案與設定"],\n    ["layouts", "分鏡版型"],\n    ["chapter", "章節與劇本"],' in shell.replace("\r\n", "\n")
+    # 2026-12-01（t2c 1.19.0）：頁內分頁把「分鏡版型」放在專案與章節之間。
+    # 2026-12-03 凍結後左欄不再列漫畫分頁（見 test_b2_scroll_reduction_ui_hooks），只檢查舊頁面程式。
     text = (UI / "page_comic.js").read_text(encoding="utf-8")
     assert '[["project", "專案"], ["layouts", "分鏡版型"], ["chapter", "章節"]' in text
     assert 'tab === "layouts" ? layoutsPane()' in text and "async function layoutsPane()" in text

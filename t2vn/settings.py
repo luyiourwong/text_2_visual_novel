@@ -74,7 +74,9 @@ def read_settings(config: Config, config_path: Path | None, running_port: int | 
         "suite": {
             "ns_url": os.environ.get("NS_URL", "").strip().rstrip("/"),
             "suite_url": os.environ.get("SUITE_URL", "").strip().rstrip("/"),
+            "ms_url": os.environ.get("MS_URL", "").strip().rstrip("/"),   # Manga Studio（漫畫已移出 T2VN）
         },
+        "features": {"legacy_comic": config.legacy_comic},
         "server": {"port": config.server_port, "running_port": running_port},
     }
 
@@ -201,6 +203,17 @@ def apply_settings(config_path: Path, changes: dict[str, Any]) -> Config:
         raw["comfyui"] = section
     if (changes.get("server") or {}).get("port"):
         raw["server"] = {**(raw.get("server") or {}), "port": int(changes["server"]["port"])}
+    features_in = changes.get("features")
+    if isinstance(features_in, dict) and "legacy_comic" in features_in:
+        feats = dict(raw.get("features") or {})
+        if features_in["legacy_comic"]:
+            feats["legacy_comic"] = True
+        else:
+            feats.pop("legacy_comic", None)       # 預設就是關閉，不寫進檔案
+        if feats:
+            raw["features"] = feats
+        else:
+            raw.pop("features", None)
     if isinstance(changes.get("tagcomplete"), dict):
         tc = dict(raw.get("tagcomplete") or {})
         for key in ("tag_csv", "tag_zh_csv", "forge_dir"):

@@ -658,13 +658,13 @@ def save_storyboard(project, n, doc):
     except CompileError as error:
         raise WorkspaceError("分鏡無法編譯，沒有存檔：%s" % error)
     issues = storyboard_issues(project, n, board)
-    # 探索用（D2／D9）：缺卡不算錯誤，但要講清楚哪幾格、怎麼解。龍套標 extra，名字寫錯就改 id（D11 只給建議）。
+    # 探索用（D9／D30）：缺卡不算錯誤，但要講清楚哪幾格、怎麼解。龍套標 extra，名字寫錯就改 id（D11 只給建議）。
     for job in compile_chapter(project, board):
         where = "第 %s 頁第 %s 格" % (job["page"], job["slot"])
         for row in job.get("unresolved") or []:
             hint = ("；你是不是要對應到「%s」？" % "」或「".join(row["suggest"])) if row.get("suggest") else ""
             issues.append(sc.Issue("warn", where,
-                                "探索用：角色「%s」還沒有卡片，這一格不進選圖／頁面／過期清單。龍套請標 \"extra\": true；名字寫錯就改 id 或補別名%s" % (row["id"], hint)))
+                                "探索用：角色「%s」還沒有卡片，這一格的外觀是猜的（可以先選圖、進頁面，補上卡片後會列成過期）。龍套請標 \"extra\": true；名字寫錯就改 id 或補別名%s" % (row["id"], hint)))
     path = project.storyboard_path(n)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(board, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -755,7 +755,7 @@ def remap_character(project, n, old, new, remember_alias=False):
 
 
 def mark_extra(project, n, cid):
-    """「標為臨時角色」：這一章把這個 id 標成 extra: true（D9），解除探索用的鎖。龍套不佔聖經的位置。"""
+    """「標為臨時角色」：這一章把這個 id 標成 extra: true（D9），這一格不再是探索用（D30：之前用缺卡畫的圖會列成過期）。龍套不佔聖經的位置。"""
     cid = str(cid or "").strip()
     if not cid:
         raise WorkspaceError("要指定角色 id")
@@ -867,8 +867,52 @@ def panels_status(project, n):
     return {"panels": rows, "pages": sorted({r["page"] for r in rows})}
 
 
+def pick_explore(project, n, board, panel_id):
+    """選圖時這一格「沒有卡片」的角色（P4，D30）：現在還是探索用的，加上這一格出圖時指紋檔記的探索用角色
+    （圖是那時候畫的；之後補了卡片但還沒重畫，選舊圖一樣算）。分鏡編不過就只看指紋檔。"""
+    from . import stale
+    names = set((stale.stored(project, n).get(panel_id) or {}).get("explore") or [])
+    page_no = next((pg for pg, pid in panel_ids(board) if pid == panel_id), None)
+    try:
+        jobs = compile_chapter(project, board, only_page=page_no)
+    except CompileError:
+        jobs = []
+    for job in jobs:
+        if job["id"] == panel_id:
+            names |= set(job.get("explore") or [])
+    return sorted(names)
+
+
+def refresh_pick_explore(project, n, jobs, written):
+    """重畫蓋掉了選中的那張（同 seed 覆蓋）：那張圖是照現在的卡片畫的，選圖紀錄的 explore 跟著更新（P4）。
+    written 是這次寫出的檔名。picks 讀不了就不動（組版那邊會報）。回傳更新了幾格。"""
+    written = set(written or ())
+    try:
+        picks = compose.load_picks(project, n)
+    except compose.ComposeError:
+        return 0
+    changed = 0
+    for job in jobs:
+        entry = picks.get(job["id"])
+        if not entry or entry["image"] not in written:
+            continue
+        now = sorted(job.get("explore") or [])
+        if (entry.get("explore") or []) == now:
+            continue
+        entry = dict(entry, explore=now)
+        if not now:
+            entry.pop("explore")
+        picks[job["id"]] = entry
+        changed += 1
+    if changed:
+        compose.save_picks(project, n, picks)
+    return changed
+
+
 def set_pick(project, n, panel_id, image=None, focus=None, zoom=None, clear=False):
-    """改一格的選圖、焦點、放大（立刻寫 picks/）。換圖時焦點、放大回到預設。回傳這一格的新紀錄（clear 時是 None）。"""
+    """改一格的選圖、焦點、放大（立刻寫 picks/）。換圖時焦點、放大回到預設。回傳這一格的新紀錄（clear 時是 None）。
+    探索用的格也可以選（P4，D30 取代 D2 的「不進 picks」）：換圖時記下這時候沒有卡片的角色（explore）；
+    只改焦點、放大時保留原本的紀錄。"""
     n = _chapter(n)
     try:
         board = project.load_storyboard(n)
@@ -884,9 +928,10 @@ def set_pick(project, n, panel_id, image=None, focus=None, zoom=None, clear=Fals
     entry = dict(picks.get(panel_id) or {})
     if image:
         if image != entry.get("image"):
-            entry = {"image": image}
+            entry = {"image": image, "explore": pick_explore(project, n, board, panel_id)}
     elif not entry:
-        entry = {"image": compose.default_candidate(project, n, panel_id) or ""}
+        entry = {"image": compose.default_candidate(project, n, panel_id) or "",
+                 "explore": pick_explore(project, n, board, panel_id)}
     if focus is not None:
         entry["focus"] = focus
     if zoom is not None:

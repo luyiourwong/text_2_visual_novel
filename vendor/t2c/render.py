@@ -41,14 +41,18 @@ def resolve_preset(cfg, name=None, profile=None):
         raise RenderError(str(error))
 
 
-def chapter_jobs(project, chapter, page=None, panel=None, candidates=None):
-    """要出圖的格：整章、某一頁，或某一格。"""
+def chapter_jobs(project, chapter, page=None, panel=None, candidates=None, profile=None):
+    """要出圖的格：整章、某一頁，或某一格。profile（resolve_profile 的結果）有給就換成那種提示詞格式（P3）；
+    沒給是 MOSS 的 JSON，出圖時 render_jobs 會再依實際的 profile 換一次。"""
     try:
         storyboard = project.load_storyboard(chapter)
         overrides = {"candidates": candidates} if candidates else None
         jobs = compile_chapter(project, storyboard, only_page=page, overrides=overrides)
     except (ProjectError, CompileError) as error:
         raise RenderError(str(error))
+    if profile is not None:
+        from .compile import apply_formats
+        apply_formats(jobs, profile)
     if panel:
         jobs = [j for j in jobs if j["id"] == panel]
         if not jobs:
@@ -98,8 +102,9 @@ def render_jobs(project, chapter, jobs, cfg, preset_name=None, force=False, shou
     todo = [(job, seed) for job in jobs for seed in (job["run_seeds"] if "run_seeds" in job else job["seeds"])]
     written = []
     stop = should_stop or (lambda: False)
-    from .compile import save_job
+    from .compile import apply_format, final_negative, save_job
     for job in jobs:
+        apply_format(job, profile)                     # P3：依 profile 換成 MOSS 的 JSON 或 Anima 的標籤＋句子
         # 只為「真的會畫」的格記指紋：全部略過（force=False 且檔案都在）時還寫指紋，
         # 會讓過期清單以為圖已經跟新卡片一致（舊圖還在、清單卻變 0 格）。
         seeds = job["run_seeds"] if "run_seeds" in job else job["seeds"]
@@ -121,7 +126,7 @@ def render_jobs(project, chapter, jobs, cfg, preset_name=None, force=False, shou
             if on_event:
                 on_event(dict(event, kind="start"))
             try:
-                negative = job["negative"] or profile.get("negative") or ""
+                negative = final_negative(job, profile)
                 wf, out_id = comfy.prepare(workflow, job["prompt"], negative, seed, job["width"], job["height"],
                                            models=profile.get("models"), prefix="text2comics/%s" % compose.chapter_name(chapter),
                                            preset=preset, loras=profile.get("loras"), profile_name=profile["name"])
@@ -136,5 +141,7 @@ def render_jobs(project, chapter, jobs, cfg, preset_name=None, force=False, shou
                 on_event(dict(event, kind="render"))
     finally:
         if written:                                    # 中途停止也記下已經畫好的張數（V1f-3）
+            # P4：蓋掉的是選中的那張，選圖紀錄的「當時沒有卡片」跟著這次的卡片更新
+            workspace.refresh_pick_explore(project, chapter, jobs, written)
             record_version(project, "render %s %d 張（profile %s）" % (compose.chapter_name(chapter), len(written), profile["name"]))
     return written

@@ -156,7 +156,9 @@ def create_app(config: Config, llm_factory: Callable[[], LlmFn] | None = None, c
 
     @app.get("/api/settings")
     def get_settings():
-        return read_settings(ctx.config, ctx.config_path, port)
+        result = read_settings(ctx.config, ctx.config_path, port)
+        result["prompt_formats"] = comic.prompt_formats()   # 設定頁「提示詞格式」的選項與 Anima 預設（t2c 1.24.0）
+        return result
 
     @app.put("/api/settings")
     async def put_settings(request: Request):
@@ -166,6 +168,7 @@ def create_app(config: Config, llm_factory: Callable[[], LlmFn] | None = None, c
         old_port = ctx.config.server_port
         ctx.set_config(apply_settings(ctx.config_path, changes))
         result = read_settings(ctx.config, ctx.config_path, port)
+        result["prompt_formats"] = comic.prompt_formats()
         result["restart_required"] = ctx.config.server_port != (port or old_port)
         return result
 
@@ -416,6 +419,17 @@ def create_app(config: Config, llm_factory: Callable[[], LlmFn] | None = None, c
     @app.get("/api/books/{book_id}/comic/{project_id}/chapter/{number}/panels")
     def comic_panels(book_id: str, project_id: str, number: int, profile: str = ""):
         return comic.panels(book_id, project_id, number, ctx.config, profile=profile or None)
+
+    # 這一格的提示詞（t2c 1.23.0 P2、1.24.0 P3）：看實際送出的內容、追加或整段取代（寫進分鏡那一格的 prompt）
+    @app.get("/api/books/{book_id}/comic/{project_id}/chapter/{number}/panel_prompt")
+    def comic_panel_prompt(book_id: str, project_id: str, number: int, panel: str = "", profile: str = ""):
+        return comic.panel_prompt(book_id, project_id, number, panel, profile=profile or None, config=ctx.config)
+
+    @app.post("/api/books/{book_id}/comic/{project_id}/chapter/{number}/panel_prompt")
+    async def comic_panel_prompt_save(book_id: str, project_id: str, number: int, request: Request):
+        body = await request.json()
+        return comic.save_panel_prompt(book_id, project_id, number, str(body.get("panel") or ""), body.get("edit"),
+                                       profile=str(body.get("profile") or "") or None, config=ctx.config)
 
     @app.post("/api/books/{book_id}/comic/{project_id}/chapter/{number}/pick")
     async def comic_pick(book_id: str, project_id: str, number: int, request: Request):
