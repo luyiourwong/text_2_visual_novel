@@ -398,10 +398,25 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
           + "　vae " + (info.models.vae || "（自動挑）")
           + "　preset " + (info.preset ? info.preset + " " + (info.preset_steps || "?") + " 步" : "（workflow 內建）")
           + (info.message ? "　⚠ " + info.message : "")));
+    // 設定頁「依素材類型」另外指定的組（蓋過上面這本書的選擇）
+    const KIND_NAMES = { bg: "背景", headshot: "頭像", sprite: "立繪" };
+    const byKind = s.resolved_by_kind || {};
+    const kindLines = Object.keys(byKind).map((k) => {
+      const r = byKind[k] || {};
+      return h("div", { class: "small", style: "margin-top:2px" },
+        r.source === "missing"
+          ? h("span", { style: "color:var(--bad)" }, "✖ " + (KIND_NAMES[k] || k) + "：設定頁沒有 profile「" + r.profile + "」")
+          : h("span", { class: "muted" }, (KIND_NAMES[k] || k) + "：改用 profile「" + r.profile + "」（設定頁依素材類型指定）"
+            + "　unet " + ((r.models || {}).unet || "（自動挑）")
+            + "　preset " + (r.preset ? r.preset + " " + (r.preset_steps || "?") + " 步" : "（workflow 內建）")
+            + (r.transparent ? "　輸出透明背景" : "")
+            + (r.message ? "　⚠ " + r.message : "")));
+    });
     const profileRow = h("div", { style: "margin-bottom:10px" },
       h("div", {}, h("strong", {}, "出圖 profile"), h("span", { class: "muted small" }, "　這本書用哪一組模型；模型檔與 ComfyUI 位址在「設定 → ComfyUI（出圖）」")),
       profileSelect,
       nowLine,
+      ...kindLines,
       profiles.length ? "" : h("div", { class: "muted small", style: "margin-top:4px" },
         "設定頁還沒有任何 profile：先到「設定 → ComfyUI（出圖）」新增（或沿用內建預設）。"));
     const fields = [

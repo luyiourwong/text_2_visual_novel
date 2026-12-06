@@ -61,6 +61,8 @@ class Config:
     # 出圖 profile 的正本（一份同時給 VN 與漫畫用）：profile 名稱 → {kind, workflow, models, negative, presets}
     comfy_profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
     comfy_default_profile: str = ""
+    # 依素材類型指定 profile（只給 VN 用）：bg／headshot／sprite → profile 名稱；沒寫的類型照舊（docs/31 §4.2）
+    comfy_asset_profiles: dict[str, str] = field(default_factory=dict)
     works_dir_override: Path | None = None  # 作品（匯入、標註、原型）的存放位置；沒設就是 <project_root>/works
     server_port: int = 7866
     annotate_chunk_chars: int = 0  # 0＝自動（上限 15000 字，再依執行者上下文長度調整）
@@ -226,6 +228,9 @@ def _parse_comfy_profiles(value: Any) -> dict[str, dict[str, Any]]:
         anima_tags = entry.get("anima_tags")
         if anima_tags is not None and not isinstance(anima_tags, str):
             raise ConfigError("comfyui.profiles.%s.anima_tags 要是文字（逗號分隔的標籤）" % key)
+        transparent = entry.get("transparent", False)
+        if not isinstance(transparent, bool):
+            raise ConfigError("comfyui.profiles.%s.transparent must be true or false" % key)
         out[key] = {
             "kind": kind,
             "workflow": str(entry.get("workflow") or ""),
@@ -236,7 +241,34 @@ def _parse_comfy_profiles(value: Any) -> dict[str, dict[str, Any]]:
             "loras": loras,
             "prompt_format": prompt_format,
             "anima_tags": str(anima_tags or "").strip(),
+            "transparent": transparent,
         }
+    return out
+
+
+ASSET_PROFILE_KINDS = ("bg", "headshot", "sprite")
+
+
+def _parse_asset_profiles(value: Any, profiles: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """comfyui.asset_profiles：素材類型 → profile 名稱。空字串＝不指定（略過）；名稱必須在 profiles 裡。"""
+    if value in (None, ""):
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError("comfyui.asset_profiles must be a mapping")
+    out: dict[str, str] = {}
+    for kind, name in value.items():
+        if kind not in ASSET_PROFILE_KINDS:
+            raise ConfigError("comfyui.asset_profiles 的 key 只能是 %s（目前是 %r）" % ("、".join(ASSET_PROFILE_KINDS), kind))
+        if name in (None, ""):
+            continue
+        if not isinstance(name, str):
+            raise ConfigError("comfyui.asset_profiles.%s must be a profile name" % kind)
+        name = name.strip()
+        if name and name not in profiles:
+            raise ConfigError("comfyui.asset_profiles.%s「%s」不在 comfyui.profiles 裡（目前有：%s）"
+                              % (kind, name, "、".join(profiles) or "沒有"))
+        if name:
+            out[kind] = name
     return out
 
 def parse_config(raw: Any, base_dir: str | Path | None = None) -> Config:
@@ -276,6 +308,7 @@ def parse_config(raw: Any, base_dir: str | Path | None = None) -> Config:
     if comfy_default and comfy_default not in comfy_profiles:
         raise ConfigError("comfyui.default_profile「%s」不在 comfyui.profiles 裡（目前有：%s）"
                           % (comfy_default, "、".join(comfy_profiles) or "沒有"))
+    comfy_asset_profiles = _parse_asset_profiles(comfy.get("asset_profiles"), comfy_profiles)
     llm_section = executors.normalize_llm_section(raw.get("llm"))
     default_executor = executors.resolve_executor(executors.build_providers(llm_section["providers"]), llm_section["default"])
 
@@ -326,6 +359,7 @@ def parse_config(raw: Any, base_dir: str | Path | None = None) -> Config:
         comfyui_base_url=str(comfy.get("base_url") or os.environ.get("T2X_COMFYUI_URL", "").strip() or "http://127.0.0.1:8188"),
         comfy_profiles=comfy_profiles,
         comfy_default_profile=comfy_default,
+        comfy_asset_profiles=comfy_asset_profiles,
         works_dir_override=Path(str(works_raw)) if works_raw else None,
         server_port=port,
         annotate_chunk_chars=chunk_chars,

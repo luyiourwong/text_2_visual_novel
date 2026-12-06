@@ -231,20 +231,36 @@ def list_candidates(work: Path, asset_id: str) -> list[dict[str, Any]]:
     return out
 
 
-def resolve_profile(backend: ComfyBackend, art: dict[str, Any], config: Any = None) -> dict[str, Any]:
+def _profile_name(art: dict[str, Any], config: Any, asset_kind: str | None) -> tuple[str, str]:
+    """(profile 名稱, 來源)。來源：asset＝``comfyui.asset_profiles``、book＝這本書選的、default＝設定頁預設、""＝沒有。"""
+    settings = dict(art.get("comfy") or {})
+    profiles = dict(getattr(config, "comfy_profiles", None) or {})
+    by_kind = dict(getattr(config, "comfy_asset_profiles", None) or {})
+    if asset_kind and str(by_kind.get(asset_kind) or "").strip():
+        return str(by_kind[asset_kind]).strip(), "asset"
+    name = str(settings.get("profile") or "").strip()
+    if name:
+        return name, "book"
+    if profiles:
+        # 使用者 2026-11-12 指示：不管漫畫還是 VN 都用設定頁的預設 profile（原 D33 是不跟隨）。
+        name = str(getattr(config, "comfy_default_profile", "") or "").strip()
+        if name:
+            return name, "default"
+    return "", ""
+
+
+def resolve_profile(backend: ComfyBackend, art: dict[str, Any], config: Any = None,
+                    asset_kind: str | None = None) -> dict[str, Any]:
     """出圖設定檔。
 
-    主路徑（QQ-3）：``art["comfy"]["profile"]`` → 讀宿主的 profile 正本 ``comfyui.profiles``；
-    那一份同時給漫畫線用（QQ-2），所以模型改一次兩端都跟著變。這本書沒選 profile 就用設定的預設 profile；
-    連預設都沒有才走相容路徑（``art["comfy"]["kind"]``，預設 anima）。
+    決定順序（docs/31 §4.2）：``comfyui.asset_profiles[asset_kind]`` → 這本書的 ``art["comfy"]["profile"]``
+    → ``comfyui.default_profile`` → 相容路徑（``art["comfy"]["kind"]``，預設 anima）。
+    profile 的正本是宿主的 ``comfyui.profiles``，同時給漫畫線用（QQ-2），所以模型改一次兩端都跟著變。
     留空的模型一律用該 kind 的關鍵字向 ComfyUI 查檔名後猜。
     """
     settings = dict(art.get("comfy") or {})
     profiles = dict(getattr(config, "comfy_profiles", None) or {})
-    name = str(settings.get("profile") or "").strip()
-    if not name and profiles:
-        # 使用者 2026-11-12 指示：不管漫畫還是 VN 都用設定頁的預設 profile（原 D33 是不跟隨）。
-        name = str(getattr(config, "comfy_default_profile", "") or "").strip()
+    name, _source = _profile_name(art, config, asset_kind)
     if name:
         if name not in profiles:
             raise ArtGenError("找不到出圖 profile「%s」；設定頁目前有：%s"
@@ -257,6 +273,7 @@ def resolve_profile(backend: ComfyBackend, art: dict[str, Any], config: Any = No
                                    "vae": str(models.get("vae") or ""), "loras": settings.get("loras") or []}
         if spec.get("workflow"):
             profile["workflow"] = str(spec["workflow"])
+        profile["transparent"] = bool(spec.get("transparent", False))
         preset_name = str(spec.get("default_preset") or "").strip()
         preset = dict((spec.get("presets") or {}).get(preset_name) or {}) if preset_name else {}
         profile["preset_name"] = preset_name
@@ -289,7 +306,7 @@ def resolve_profile(backend: ComfyBackend, art: dict[str, Any], config: Any = No
         if kind not in WORKFLOWS:
             raise ArtGenError("不認得的出圖模型「%s」；只接受 %s" % (settings.get("kind"), "、".join(WORKFLOWS)))
         profile = {"kind": kind, "unet": settings.get("unet", ""), "clip": settings.get("clip", ""),
-                   "vae": settings.get("vae", ""), "loras": settings.get("loras") or []}
+                   "vae": settings.get("vae", ""), "loras": settings.get("loras") or [], "transparent": False}
     if not all(profile[k] for k in ("unet", "clip", "vae")):
         lists = backend.models()
         from vendor.novel_studio import comfy
@@ -302,6 +319,19 @@ def resolve_profile(backend: ComfyBackend, art: dict[str, Any], config: Any = No
             raise ArtGenError("找不到 %s 的模型檔（" % KIND_LABELS[kind] + ", ".join(missing) + "）。請確認檔案已放進 ComfyUI 的 models 資料夾，"
                               "或在畫風設定的 comfy 區填入檔名。ComfyUI 目前有：" + json.dumps(lists, ensure_ascii=False)[:400])
     return profile
+
+
+def profile_record(profile: dict[str, Any]) -> dict[str, Any]:
+    """寫進候選圖 ``<seed>.json`` 的「實際用了哪一組」（docs/31 §4.2）。"""
+    kind = str(profile.get("kind") or "anima")
+    return {
+        "profile": str(profile.get("profile") or ""),
+        "workflow": str(profile.get("workflow") or "") or "builtin:" + kind,
+        "preset": str(profile.get("preset_name") or ""),
+        "loras": [str(x.get("name")) for x in profile.get("loras") or []
+                  if isinstance(x, dict) and x.get("on", True) and str(x.get("name") or "").strip()],
+        "transparent": bool(profile.get("transparent", False)),
+    }
 
 
 def _kind_mismatch(kind: str, models: dict[str, str]) -> str:
@@ -337,34 +367,36 @@ def _apply_preset(wf: dict[str, Any], preset: dict[str, Any] | None) -> None:
                 inputs[target] = value
 
 
-def describe_profile(art: dict[str, Any], config: Any = None) -> dict[str, Any]:
+def describe_profile(art: dict[str, Any], config: Any = None, asset_kind: str | None = None) -> dict[str, Any]:
     """這一本書「實際會用哪一組出圖設定」（不連 ComfyUI，給介面顯示用）。
 
-    回傳 source＝profile（這本書選了宿主 profile）／legacy（走相容路徑，預設 anima）／missing（選了但設定頁沒有）。
+    回傳 source＝profile（用宿主 profile）／legacy（走相容路徑，預設 anima）／missing（選了但設定頁沒有）。
+    ``via``：asset（``comfyui.asset_profiles`` 指定這類素材）／book（這本書選的）／default（設定頁預設）／""。
     ``auto`` 是留空、出圖時才向 ComfyUI 猜的欄位。
     """
     settings = dict(art.get("comfy") or {})
     profiles = dict(getattr(config, "comfy_profiles", None) or {})
-    name = str(settings.get("profile") or "").strip()
-    inherited = not name and bool(profiles and getattr(config, "comfy_default_profile", ""))
-    if inherited:
-        name = str(getattr(config, "comfy_default_profile", "") or "").strip()
+    name, via = _profile_name(art, config, asset_kind)
+    inherited = via == "default"
     if name:
         spec = profiles.get(name)
         if spec is None:
             return {"source": "missing", "profile": name, "kind": "", "models": {}, "preset": "",
-                    "auto": [], "inherited": False, "message": "設定頁沒有這個 profile"}
+                    "auto": [], "inherited": False, "via": via, "transparent": False, "workflow": "",
+                    "message": "設定頁沒有這個 profile"}
         models = {k: str((spec.get("models") or {}).get(k) or "") for k in ("unet", "clip", "vae")}
         kind = str(spec.get("kind") or "anima")
         preset_name = str(spec.get("default_preset") or "")
         preset = dict((spec.get("presets") or {}).get(preset_name) or {}) if preset_name else {}
-        return {"source": "profile", "profile": name, "kind": kind, "inherited": inherited,
+        return {"source": "profile", "profile": name, "kind": kind, "inherited": inherited, "via": via,
                 "models": models, "preset": preset_name, "preset_steps": preset.get("steps"),
+                "workflow": str(spec.get("workflow") or ""), "transparent": bool(spec.get("transparent", False)),
                 "auto": [k for k, v in models.items() if not v],
                 "message": _kind_mismatch(kind, models)}
     kind = str(settings.get("kind") or "anima").strip().lower()
     models = {k: str(settings.get(k) or "") for k in ("unet", "clip", "vae")}
-    return {"source": "legacy", "profile": "", "kind": kind, "inherited": False, "models": models, "preset": "",
+    return {"source": "legacy", "profile": "", "kind": kind, "inherited": False, "via": "", "models": models, "preset": "",
+            "workflow": "", "transparent": False,
             "auto": [k for k, v in models.items() if not v], "message": _kind_mismatch(kind, models)}
 
 def pending_assets(manifest: dict[str, Any], only: list[str] | None = None, regenerate: bool = False) -> list[dict[str, Any]]:
@@ -433,8 +465,15 @@ def generate(config: Any, work: Path, backend: ComfyBackend, *, candidates: int 
     report = GenReport()
     if not todo:
         return report
-    profile = resolve_profile(backend, art, config)
-    model_name = profile["unet"]
+    resolved: dict[str, dict[str, Any]] = {}   # 素材類型 → profile（asset_profiles 讓各類型可以不同；同一類型只解析一次）
+
+    def profile_for(asset_kind: str) -> dict[str, Any]:
+        if asset_kind not in resolved:
+            resolved[asset_kind] = resolve_profile(backend, art, config, asset_kind)
+        return resolved[asset_kind]
+
+    for asset in todo:   # 設定錯（找不到 profile、找不到模型）要在出第一張圖之前就整批報錯，跟以前一樣
+        profile_for(asset["kind"])
     backgrounds = art_prompts.bg_index(load_scene_docs(work))
     backgrounds.setdefault(asset_manifest.TITLE_BG_ID, (asset_manifest.TITLE_LOCATION_ID, asset_manifest.TITLE_TIME_OF_DAY))
     for index, asset in enumerate(todo, 1):
@@ -442,8 +481,10 @@ def generate(config: Any, work: Path, backend: ComfyBackend, *, candidates: int 
         if should_stop():
             report.stopped = True
             break
+        profile = profile_for(asset["kind"])
+        model_name = profile["unet"]
         try:
-            prompt = art_prompts.prompt_for_asset(asset, backgrounds, art)
+            prompt = art_prompts.prompt_for_asset(asset, backgrounds, art, transparent=bool(profile.get("transparent")))
         except ValueError as exc:
             report.failed[asset_id] = str(exc)
             continue
@@ -474,7 +515,8 @@ def generate(config: Any, work: Path, backend: ComfyBackend, *, candidates: int 
                 _write_bytes(config, folder / f"{seed}.png", images[0])
                 _write_json(config, folder / f"{seed}.json", {"seed": seed, "asset_id": asset_id, "positive": prompt["positive"],
                                                               "negative": prompt["negative"], "width": prompt["width"],
-                                                              "height": prompt["height"], "model": model_name})
+                                                              "height": prompt["height"], "model": model_name,
+                                                              **profile_record(profile)})
                 made += 1
         except JobStopped:
             stopped = True
@@ -559,14 +601,17 @@ def select_candidate(config: Any, work: Path, asset_id: str, name: str, toleranc
         raise ArtGenError(f"candidate {name} of {asset_id} does not exist")
     meta = _read_json(source.with_suffix(".json"), {})
     with Image.open(source) as opened:
-        image = opened.convert("RGB")
+        rgba = opened.convert("RGBA")
+    # 候選圖本身有透明像素（transparent profile 的輸出）就保留 alpha；看的是圖，不是設定（docs/31 §4.2）
+    has_alpha = rgba.getchannel("A").getextrema()[0] < 255
+    image = rgba.convert("RGB")
     if asset["kind"] == "bg":
         result = _crop_16_9(image).resize(BG_SIZE, Image.LANCZOS)
     elif asset["kind"] == "headshot":
-        result = image  # 頭像不去背、不縮放，原圖直接當成品
+        result = rgba if has_alpha else image  # 頭像不去背、不縮放，原圖直接當成品
     else:
         try:
-            result, _ = cutout(image, tolerance=tolerance)
+            result, _ = cutout(rgba, tolerance=tolerance, mode="alpha") if has_alpha else cutout(image, tolerance=tolerance)
         except ValueError as exc:
             raise ArtGenError(f"{asset_id}: cutout failed: {exc}") from exc
     buffer = io.BytesIO()

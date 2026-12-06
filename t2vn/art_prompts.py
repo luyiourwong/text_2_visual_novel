@@ -217,7 +217,7 @@ def bg_prompt(
 
 
 def sprite_prompt(
-    char_id: str, expr: str, art: dict[str, Any] | None = None
+    char_id: str, expr: str, art: dict[str, Any] | None = None, transparent: bool = False
 ) -> dict[str, Any]:
     """立繪提示詞（綠底，方便去背；被手臂圍住的背景也能去乾淨，白衣服不受影響），回傳格式同 :func:`bg_prompt`。
 
@@ -225,6 +225,9 @@ def sprite_prompt(
     提醒）、表情 tags、``standing``、``full body``、``looking at viewer``、
     ``simple background``、``green background``、``art["extra"]``、
     ``art["sprite"]["extra"]``；接著換行放角色描述句。不認得的表情 → ``ValueError``。
+
+    ``transparent``：profile 的 workflow 自己輸出透明背景（docs/31 §4.2）時，底色改成 ``white background``
+    （給去背模型最好分的底），不再要求綠底。
     """
     if expr not in EXPR_TAGS:
         raise ValueError(
@@ -263,7 +266,7 @@ def sprite_prompt(
             "full body",
             "looking at viewer",
             "simple background",
-            "green background",
+            "white background" if transparent else "green background",
             merged.get("extra"),
             sprite_section.get("extra"),
         ]
@@ -386,10 +389,12 @@ def prompt_for_asset(
     asset: dict[str, Any],
     backgrounds: dict[str, tuple[str, str]],
     art: dict[str, Any] | None = None,
+    transparent: bool = False,
 ) -> dict[str, Any]:
     """依 manifest 的一個項目選 :func:`bg_prompt`、:func:`sprite_prompt` 或 :func:`headshot_prompt`。
 
     ``kind`` 不是 bg／sprite／headshot → ``ValueError``；背景不在 ``backgrounds`` → ``ValueError``。
+    ``transparent`` 只影響立繪的底色（見 :func:`sprite_prompt`）。
     """
     if not isinstance(asset, dict):
         raise ValueError("素材項目必須是物件")
@@ -402,7 +407,7 @@ def prompt_for_asset(
         return bg_prompt(location_id, time_of_day, art)
     if kind == "sprite":
         char_id, expr = split_sprite_file(asset.get("file"))
-        return sprite_prompt(char_id, expr, art)
+        return sprite_prompt(char_id, expr, art, transparent=transparent)
     if kind == "headshot":
         char_id, expr = split_headshot_file(asset.get("file"))
         return headshot_prompt(char_id, expr, art)

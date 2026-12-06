@@ -69,6 +69,7 @@ def read_settings(config: Config, config_path: Path | None, running_port: int | 
                   "book_library": str(config.book_library), "library_exists": config.book_library.is_dir()},
         "comfyui": {"base_url": config.comfyui_base_url,
                      "default_profile": config.comfy_default_profile,
+                     "asset_profiles": dict(config.comfy_asset_profiles),
                      "profiles": config.comfy_profiles},
         "tagcomplete": _tagcomplete_view(config),
         "suite": {
@@ -200,6 +201,19 @@ def apply_settings(config_path: Path, changes: dict[str, Any]) -> Config:
                 entry["default_preset"] = ""
         if profiles:
             section["profiles"] = profiles
+        if "asset_profiles" in comfy_changes:
+            incoming = comfy_changes["asset_profiles"] or {}
+            if not isinstance(incoming, dict):
+                raise SettingsError("comfyui.asset_profiles must be a mapping")
+            assigned = {str(k): str(v or "").strip() for k, v in incoming.items()}
+            section["asset_profiles"] = {k: v for k, v in assigned.items() if v}
+        # 被刪掉的 profile 不能還掛在 asset_profiles 上（否則下次讀設定就整份報錯）
+        if isinstance(section.get("asset_profiles"), dict):
+            kept = {k: v for k, v in section["asset_profiles"].items() if v in profiles}
+            if kept:
+                section["asset_profiles"] = kept
+            else:
+                section.pop("asset_profiles", None)
         raw["comfyui"] = section
     if (changes.get("server") or {}).get("port"):
         raw["server"] = {**(raw.get("server") or {}), "port": int(changes["server"]["port"])}

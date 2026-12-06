@@ -30,7 +30,8 @@ FRINGE_SIZE = 5
 GROW_SIZE = 3
 MODE_EDGE = "edge"
 MODE_CHROMA = "chroma"
-MODES = ("auto", MODE_EDGE, MODE_CHROMA)
+MODE_ALPHA = "alpha"   # 圖本身已經是透明背景（RGBA）：不去背，直接用圖裡的 alpha
+MODES = ("auto", MODE_EDGE, MODE_CHROMA, MODE_ALPHA)
 MAX_CHANNEL = 255
 PNG_SUFFIX = ".png"
 UTF8 = "utf-8"
@@ -173,7 +174,8 @@ def cutout(
     alpha > 16 的範圍 → 等比縮放到放得進 ``(canvas 寬 − 2×margin, canvas 高 − margin)``
     （可以放大）→ 貼在畫布底邊、水平置中。找不到角色（全部都是背景）→ ``ValueError``。
 
-    ``mode``：``auto``（背景色鮮明 → ``chroma``，否則 ``edge``）、``edge``、``chroma``。
+    ``mode``：``auto``（背景色鮮明 → ``chroma``，否則 ``edge``）、``edge``、``chroma``、
+    ``alpha``（圖已經是透明背景：不去背、不柔邊，直接用圖裡的 alpha 做後面的裁切與貼畫布；報告的 background 是 None）。
     ``chroma`` 模式：與邊緣相連的背景（容差 tolerance）加上整張圖「非常接近背景色」（容差 7）的像素都去掉（包含被角色圍住的區塊），
     背景區多長 1 px，並對邊緣 5 px 內做去溢色（:func:`despill`）。
 
@@ -185,29 +187,36 @@ def cutout(
     if mode not in MODES:
         raise ValueError(f"mode 必須是 {', '.join(MODES)} 之一：{mode!r}")
 
-    color = border_color(image)
-    used_mode = mode if mode != "auto" else (MODE_CHROMA if is_chroma(color) else MODE_EDGE)
-    mask = background_mask(image, color, tolerance)
-    if used_mode == MODE_CHROMA:
-        # 與邊緣相連的用 tolerance；被圍住的區塊只收「非常接近背景色」的像素（容差 7），
-        # 避免把衣服上偏背景色的陰影也吃掉。
-        tight = background_mask(image, color, min(tolerance, ENCLOSED_TOLERANCE))
-        merged = ImageChops.lighter(connected_background(mask), tight)
-        background = merged.filter(ImageFilter.MaxFilter(GROW_SIZE))
+    if mode == MODE_ALPHA:
+        rgba = image.convert("RGBA")
+        alpha = rgba.getchannel("A")
+        color = None
+        used_mode = MODE_ALPHA
+        removed_ratio = sum(alpha.histogram()[: ALPHA_CUTOFF + 1]) / float(alpha.size[0] * alpha.size[1])
     else:
-        background = connected_background(mask)
-    removed_ratio = background.histogram()[MAX_CHANNEL] / float(
-        background.size[0] * background.size[1]
-    )
+        color = border_color(image)
+        used_mode = mode if mode != "auto" else (MODE_CHROMA if is_chroma(color) else MODE_EDGE)
+        mask = background_mask(image, color, tolerance)
+        if used_mode == MODE_CHROMA:
+            # 與邊緣相連的用 tolerance；被圍住的區塊只收「非常接近背景色」的像素（容差 7），
+            # 避免把衣服上偏背景色的陰影也吃掉。
+            tight = background_mask(image, color, min(tolerance, ENCLOSED_TOLERANCE))
+            merged = ImageChops.lighter(connected_background(mask), tight)
+            background = merged.filter(ImageFilter.MaxFilter(GROW_SIZE))
+        else:
+            background = connected_background(mask)
+        removed_ratio = background.histogram()[MAX_CHANNEL] / float(
+            background.size[0] * background.size[1]
+        )
 
-    rgba = image.convert("RGBA")
-    if used_mode == MODE_CHROMA:
-        zone = background.filter(ImageFilter.MaxFilter(FRINGE_SIZE))
-        rgba = despill(rgba, color, zone).convert("RGBA")
-    alpha = ImageChops.invert(background)
-    if feather:
-        alpha = alpha.filter(ImageFilter.GaussianBlur(feather))
-    rgba.putalpha(alpha)
+        rgba = image.convert("RGBA")
+        if used_mode == MODE_CHROMA:
+            zone = background.filter(ImageFilter.MaxFilter(FRINGE_SIZE))
+            rgba = despill(rgba, color, zone).convert("RGBA")
+        alpha = ImageChops.invert(background)
+        if feather:
+            alpha = alpha.filter(ImageFilter.GaussianBlur(feather))
+        rgba.putalpha(alpha)
 
     subject = alpha.point(lambda value: MAX_CHANNEL if value > ALPHA_CUTOFF else 0)
     subject_box = subject.getbbox()
@@ -229,7 +238,7 @@ def cutout(
     output.paste(resized, (left, top), resized)
 
     report = {
-        "background": tuple(color),
+        "background": tuple(color) if color is not None else None,
         "removed_ratio": removed_ratio,
         "subject_box": subject_box,
         "size": output.size,
@@ -296,8 +305,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    red, green, blue = report["background"]
     percent = round(report["removed_ratio"] * 100)
+    if report["background"] is None:
+        print(f"ok: kept existing alpha, transparent {percent}% -> {args.dst}")
+        return 0
+    red, green, blue = report["background"]
     print(f"ok: background ({red}, {green}, {blue}), removed {percent}% -> {args.dst}")
     return 0
 

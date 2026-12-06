@@ -915,6 +915,8 @@ def comic_cfg(config: Config | None = None, overrides: dict[str, Any] | None = N
         for name, spec in config.comfy_profiles.items():
             base = dict(merged.get(name) or {})
             for key, value in spec.items():
+                if key == "transparent":
+                    continue   # 只給 VN 用（docs/31 §4.2），漫畫的 t2c 設定不認得這個欄位
                 if key in ("models",) and isinstance(value, dict):
                     base["models"] = {**(base.get("models") or {}), **value}
                 elif key in ("presets", "negative", "workflow", "prompt_format", "anima_tags") and not value:

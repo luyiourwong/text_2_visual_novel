@@ -112,7 +112,10 @@ def get_style(work: Path, config: Any = None) -> dict[str, Any]:
             "kind": str(comfy.get("kind") or "anima"),
             "profile": str(comfy.get("profile") or ""),
             "unet": comfy.get("unet", ""), "clip": comfy.get("clip", ""), "vae": comfy.get("vae", ""),
-            "resolved": art_gen.describe_profile(art, config)}   # 這本書實際會用哪一組（介面顯示用）
+            "resolved": art_gen.describe_profile(art, config),   # 這本書實際會用哪一組（介面顯示用）
+            # 設定頁 asset_profiles 另外指定的類型（docs/31 §4.2）：類型 → 那一類實際用的組
+            "resolved_by_kind": {k: art_gen.describe_profile(art, config, k)
+                                 for k in sorted(dict(getattr(config, "comfy_asset_profiles", None) or {}))}}
 
 
 def save_style(config: Any, work: Path, data: dict[str, Any]) -> dict[str, Any]:

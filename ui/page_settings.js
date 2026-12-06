@@ -11,6 +11,7 @@ FE.PAGES.settings = async (ctx) => {
   const pf = st.prompt_formats || { choices: ["auto", "moss", "anima"], anima_tags: "", anima_negative: "" };   // t2c 1.24.0（P3）
   const form = { default: ex.default, providers: {}, remove: [], paths: { works_dir: paths.works_dir_is_default ? "" : paths.works_dir, book_library: paths.book_library },
     comfyui: { base_url: comfy.base_url || "", default_profile: comfy.default_profile || "",
+               asset_profiles: { ...(comfy.asset_profiles || {}) },
                profiles: JSON.parse(JSON.stringify(comfy.profiles || {})) },
     tagcomplete: { tag_csv: tc.tag_csv || "", tag_zh_csv: tc.tag_zh_csv || "", forge_dir: tc.forge_dir || "" },
     server: { port: st.server.port },
@@ -96,6 +97,18 @@ FE.PAGES.settings = async (ctx) => {
       ? h("select", { style: "width:260px", onchange: (e) => { form.comfyui.default_profile = e.target.value; } },
           [["", "（不指定：用內建預設）"]].concat(names.map((n) => [n, profLabel(n)]))
             .map(([value, label]) => h("option", { value, selected: (form.comfyui.default_profile || "") === value }, label)))
+      : h("span", { class: "small muted" }, "先新增一個 profile");
+    // 依素材類型指定（只影響 VN；docs/31 §4.2）：例如立繪改用直接輸出透明背景的 workflow
+    const kindSelect = (kind, label) => h("label", { class: "row", style: "gap:6px;align-items:center" },
+      h("span", { class: "small", style: "width:40px" }, label),
+      h("select", { style: "width:260px", onchange: (e) => {
+        if (e.target.value) form.comfyui.asset_profiles[kind] = e.target.value;
+        else delete form.comfyui.asset_profiles[kind];
+      } },
+        [["", "（不另外指定：跟著這本書／預設）"]].concat(names.map((n) => [n, profLabel(n)]))
+          .map(([value, text]) => h("option", { value, selected: (form.comfyui.asset_profiles[kind] || "") === value }, text))));
+    const assetProfiles = names.length
+      ? h("div", {}, kindSelect("sprite", "立繪"), kindSelect("headshot", "頭像"), kindSelect("bg", "背景"))
       : h("span", { class: "small muted" }, "先新增一個 profile");
     const spec = form.comfyui.profiles[comfyEdit] || null;
     if (spec && spec.default_preset && !(spec.presets || {})[spec.default_preset]) spec.default_preset = "";   // 指向已被改名的 preset：清掉，存檔才不會又寫回去
@@ -230,6 +243,10 @@ FE.PAGES.settings = async (ctx) => {
       field("種類（決定 workflow 與猜模型的方式）", h("select", { onchange: (e) => set("kind", e.target.value) },
         [["anima", "Anima"], ["moss", "MOSS-Image"]].map(([value, text]) => h("option", { value, selected: (spec.kind || "anima") === value }, text)))),
       field("workflow 檔", h("input", { value: spec.workflow || "", style: "width:min(420px,100%)", placeholder: "留空＝內建（anima.api.json／moss.api.json）", oninput: (e) => set("workflow", e.target.value.trim()) })),
+      field("輸出透明背景（VN）", h("label", { class: "row", style: "gap:6px;align-items:center" },
+        h("input", { type: "checkbox", checked: Boolean(spec.transparent), onchange: (e) => { spec.transparent = Boolean(e.target.checked); } }),
+        h("span", { class: "small" }, "這個 workflow 自己會去背、輸出 RGBA")),
+        "勾選後：立繪提示詞改用白底（不加 green background），挑圖時保留圖裡的透明度、不做綠幕去背。只影響 VN。"),
       picker("unet", "主模型（unet）"), picker("clip", "文字編碼器（clip）"), picker("vae", "VAE"),
       field("負向提示詞", (() => {
         const ta = h("textarea", { rows: 2, style: "width:min(520px,100%)", oninput: (e) => set("negative", e.target.value) }, spec.negative || "");
@@ -281,6 +298,8 @@ FE.PAGES.settings = async (ctx) => {
         } }, "抓模型清單")),
         "同一臺 ComfyUI 一次只掛一組模型：換 profile 就是換掛那一組檔案。測試與抓清單用的都是上面這個位址（改完記得按最下面的「儲存設定」）。"),
       field("預設 profile（漫畫專案沒指定 comfy_profile 時用它；VN 這本書在「素材 → 畫風（這本書）」挑）", h("div", { class: "row" }, presetSelect)),
+      field("依素材類型指定 profile（VN）", assetProfiles,
+        "指定了的類型一律用那一組，蓋過這本書選的 profile；沒指定的類型照舊。例如立繪用直接輸出透明背景的 workflow。"),
       field("選擇要編輯的 profile", h("div", { class: "row" }, list,
         h("button", { class: "sm", onclick: () => {
           const name = newName.value.trim();
@@ -301,6 +320,7 @@ FE.PAGES.settings = async (ctx) => {
           if (!(await FE.confirm(`刪除 profile「${comfyEdit}」？按「儲存設定」後生效。`, { danger: true, ok: "刪除" }))) return;
           delete form.comfyui.profiles[comfyEdit];
           if (form.comfyui.default_profile === comfyEdit) form.comfyui.default_profile = "";
+          for (const k of Object.keys(form.comfyui.asset_profiles)) if (form.comfyui.asset_profiles[k] === comfyEdit) delete form.comfyui.asset_profiles[k];
           comfyEdit = Object.keys(form.comfyui.profiles)[0] || ""; drawComfy();
         } }, "刪除")), h("div", { class: "row" }, newName)),
       ...edits,
