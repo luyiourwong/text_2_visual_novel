@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -80,12 +81,34 @@ class Config:
         return sorted((b for b in self.books.values() if b.enabled), key=lambda b: b.book_id)
 
     def book(self, book_id: str) -> BookConfig:
-        """取得書設定；未知的 book_id 丟 ConfigError。"""
-        try:
+        """取得書設定：先看 config.yaml 的 ``books``，再看網頁匯入時寫的 ``works/<book_id>/book.json``。
+
+        網頁書架匯入的書只有 ``book.json``，不會寫回 config.yaml；以前這裡只認 config.yaml，
+        這類書一匯出就失敗（2026-12-06）。兩邊都沒有才丟 ConfigError。
+        """
+        if book_id in self.books:
             return self.books[book_id]
-        except KeyError:
-            known = ", ".join(sorted(self.books)) or "(none)"
-            raise ConfigError(f"unknown book_id {book_id!r}; configured books: {known}") from None
+        found = self._book_from_work(book_id)
+        if found is not None:
+            return found
+        known = ", ".join(sorted(self.books)) or "(none)"
+        raise ConfigError(f"unknown book_id {book_id!r}; configured books: {known}; "
+                          f"no works/{book_id}/book.json either")
+
+    def _book_from_work(self, book_id: str) -> BookConfig | None:
+        if not isinstance(book_id, str) or not BOOK_ID_RE.match(book_id):
+            return None
+        try:
+            data = json.loads((self.works_dir / book_id / "book.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        lang = str(data.get("lang") or "zh-TW")
+        names = data.get("display_name") if isinstance(data.get("display_name"), dict) else {}
+        source = data.get("source") if isinstance(data.get("source"), dict) else {}
+        return BookConfig(book_id=book_id, source_dir=str(source.get("dir_name") or ""), lang=lang,
+                          display_name={str(k): str(v) for k, v in names.items()})
 
     def book_dir(self, book_id: str) -> Path:
         """書在書庫中的資料夾（唯讀）。"""
