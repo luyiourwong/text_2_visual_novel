@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cg.schema.json",
+  "title": "CG definitions (works/<book>/art/cg.json)",
+  "description": "Format version 0.1. One entry per CG image; scene lines refer to it through their optional `cg` field. See docs/38.",
+  "type": "object",
+  "required": ["schema_version", "book_id", "cgs"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "book_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,30}$" },
+    "cgs": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/cg_id" },
+      "additionalProperties": { "$ref": "#/$defs/cg" }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,62}$" },
+    "cg_id": { "type": "string", "pattern": "^cg_[a-z0-9_]{1,59}$" },
+    "i18n": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z]{2,3}(-[A-Za-z]{2,4})?$" },
+      "additionalProperties": { "type": "string" }
+    },
+    "chars": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "allOf": [{ "$ref": "#/$defs/id" }, { "not": { "const": "player" } }] }
+    },
+    "time_of_day": { "enum": ["dawn", "morning", "day", "dusk", "night"] },
+    "cg": {
+      "type": "object",
+      "required": ["names", "chars", "desc_en"],
+      "additionalProperties": false,
+      "properties": {
+        "names": { "$ref": "#/$defs/i18n" },
+        "chars": { "$ref": "#/$defs/chars" },
+        "location_id": { "$ref": "#/$defs/id" },
+        "time_of_day": { "$ref": "#/$defs/time_of_day" },
+        "tags": { "type": "string" },
+        "desc_en": { "type": "string", "minLength": 1 },
+        "origin": { "enum": ["manual", "llm_suggest"] },
+        "chapter_id": { "type": "string", "pattern": "^ch[0-9]{3}$" },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}

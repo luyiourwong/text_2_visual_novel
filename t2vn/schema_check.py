@@ -33,6 +33,8 @@ SCHEMA_FILES = {
     "voice_map": "voice_map.schema.json",
     "letters": "letters.schema.json",
     "appearance_card": "appearance_card.schema.json",
+    "cg": "cg.schema.json",
+    "cg_suggestions": "cg_suggestions.schema.json",
 }
 
 PLAYER_ID = "player"
@@ -98,6 +100,10 @@ def guess_kind(path: str | Path) -> str | None:
             return "chapter"
     if p.parent.name == "letters" and _CHAPTER_FILE_RE.match(p.name):
         return "letters"
+    if p.name == "cg.json" and p.parent.name == "art":
+        return "cg"
+    if p.parent.name == "cg_suggestions" and _CHAPTER_FILE_RE.match(p.name):
+        return "cg_suggestions"
     return None
 
 

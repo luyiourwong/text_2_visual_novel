@@ -148,7 +148,7 @@ label ch001_sc01:
 ## 10. 已知限制（v1）
 
 - 沒有 Ren'Py SDK 的環境無法實際執行；本專案的自動測試只檢查語法子集（`renpy_preflight`），**語意以使用者的 Lint 為準**。
-- 不支援選項、旗標、天氣、CG、畫廊、多語言（只留 `translate` 路）。
+- 不支援選項、旗標、天氣、畫廊、多語言（只留 `translate` 路）。CG 見第 12 節（docs/38）；畫廊是 docs/38 的第 6 階段。
 - 語音只支援「一句一個檔案」的預生成模式；沒有即時 TTS、沒有情緒自動判斷。
 
 ## 11. 實作補充（2026-11-01，與上文有出入者以此為準）
@@ -166,3 +166,11 @@ label ch001_sc01:
   `voice "audio/voice/<chapter>/<speaker>_<line_id>.ogg"`；只複製被引用的音檔，孤兒檔不進遊戲。
   `voices` 清單在 `vn_export.json`；`--no-voice` 可完全關閉。
 
+
+## 12. CG（2026-12-07，規格見 docs/38 §4）
+
+- 行的選填 `cg` 決定畫面：連續帶同一個 `cg` 的 narration／dialogue 行顯示 `scene <cg_id>`；離開時 `scene <bg>`，再把在場立繪以最新表情 `show` 回來，最後 `with dissolve`。`direction` 行不改變畫面；`fade_in` 還原 `fade_out` 前的畫面（可能是 CG）。
+- 場的第一句就有 `cg` 時直接 `scene <cg_id>`，不先顯示背景。CG 不跨場。
+- CG 期間換表情只記錄、不輸出 `show`。
+- `vn_images.rpy` 宣告 `image <cg_id> = "images/cg/<cg_id>.png"`；素材從 `assets/cg/` 複製；`vn_export.json` 多一個 `cgs` 清單（`asset_id`、`file`、`label`、`present`）。
+- 缺 CG 圖同缺背景：沒給 `--placeholders` 就中止並列出 id；佔位圖是 1920×1080 深灰底加名稱。

@@ -40,6 +40,7 @@
       "additionalProperties": { "type": "string" }
     },
     "scene_id": { "type": "string", "pattern": "^ch[0-9]{3}_sc[0-9]{2}$" },
+    "cg_id": { "type": "string", "pattern": "^cg_[a-z0-9_]{1,59}$" },
     "target": {
       "type": "string",
       "pattern": "^(ch[0-9]{3}_sc[0-9]{2}|end_[a-z0-9_]+)$"
@@ -101,7 +102,8 @@
       "properties": {
         "type": { "const": "narration" },
         "text": { "type": "string", "maxLength": 90 },
-        "source_para": { "type": "integer", "minimum": 1 }
+        "source_para": { "type": "integer", "minimum": 1 },
+        "cg": { "$ref": "#/$defs/cg_id" }
       }
     },
     "line_dialogue": {
@@ -114,7 +116,8 @@
         "expr": { "$ref": "#/$defs/expr" },
         "text": { "type": "string", "maxLength": 90 },
         "sfx": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
-        "source_para": { "type": "integer", "minimum": 1 }
+        "source_para": { "type": "integer", "minimum": 1 },
+        "cg": { "$ref": "#/$defs/cg_id" }
       }
     },
     "line_choice": {
