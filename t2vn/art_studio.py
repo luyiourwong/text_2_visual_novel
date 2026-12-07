@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
-from . import art_appearance, art_gen, art_prompts, asset_manifest, character_assets, sprite_consistency
+from . import art_appearance, art_gen, art_prompts, asset_manifest, cg_defs, character_assets, sprite_consistency
 from .errors import SourceError, T2vnError
 from .llm import LlmFn, RunHooks, call_llm
 from .source_reader import read_characters
@@ -305,3 +305,116 @@ def run_generation(config: Any, work: Path, backend: art_gen.ComfyBackend, *, on
     for asset_id, reason in report.failed.items():
         log(f"failed: {asset_id}: {reason}")
     return {"generated": report.generated, "skipped": report.skipped, "failed": report.failed, "stopped": report.stopped}
+
+
+# ------------------------------------------------------------------ CG 設定（docs/38 §5）
+
+CG_TEXT_FIELDS = ("tags", "desc_en", "notes")
+
+
+def cg_overview(work: Path, book_id: str, lang: str = "zh-TW") -> dict[str, Any]:
+    """素材頁「CG 設定」：定義（含提示詞預覽）、被劇本引用但沒有定義的 id、可選的角色與地點。
+
+    ``cgs`` 每項 ``{cg_id, defined, entry, name, used_in, asset}``；``asset`` 是 manifest 裡同 id 的狀態（沒有＝None）。
+    """
+    doc = cg_defs.load_cg(work, book_id)
+    defs = doc.get("cgs") or {}
+    refs = cg_defs.cg_refs(art_gen.load_scene_docs(work))
+    manifest = art_gen.load_manifest(work) or {}
+    assets = {a["asset_id"]: a for a in manifest.get("assets", []) if a.get("kind") == "cg"}
+    art = art_gen.load_art(work)
+    rows = []
+    for cg_id in list(defs) + [i for i in refs if i not in defs]:
+        entry = defs.get(cg_id)
+        row = {"cg_id": cg_id, "defined": entry is not None, "entry": entry, "name": cg_defs.display_name(cg_id, entry, lang),
+               "used_in": refs.get(cg_id, []), "asset": None}
+        if cg_id in assets:
+            row["asset"] = {"status": assets[cg_id].get("status"), "file": assets[cg_id].get("file")}
+        if entry is not None:
+            row["prompt"] = _cg_prompt_or_error(cg_id, entry, art)
+        rows.append(row)
+    cast = _read_json(work / "cast.json", {})
+    characters = [{"id": cid, "name": (c.get("names") or {}).get(lang) or cid}
+                  for cid, c in (cast.get("characters") or {}).items() if cid != "player"]
+    locations = sorted(set(_location_ids(work)) | set((art.get("locations") or {})) - {asset_manifest.TITLE_LOCATION_ID})
+    return {"cgs": rows, "characters": characters, "locations": locations, "times": list(art_prompts.TIME_TAGS)}
+
+
+def _cg_prompt_or_error(cg_id: str, entry: dict[str, Any], art: dict[str, Any]) -> dict[str, Any]:
+    try:
+        prompt = art_prompts.cg_prompt(cg_id, entry, art)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    return {"positive": prompt["positive"], "negative": prompt["negative"], "warnings": prompt["warnings"]}
+
+
+def _cg_entry(data: dict[str, Any], lang: str, previous: dict[str, Any] | None) -> dict[str, Any]:
+    """把介面送來的欄位整理成 ``cg.json`` 的一筆（空字串的選填欄位不寫）；``origin``／``chapter_id`` 沿用舊值。"""
+    if not isinstance(data, dict):
+        raise ArtStudioError("CG 設定必須是物件")
+    name = str(data.get("name") or "").strip()
+    if not name:
+        raise ArtStudioError("CG 要有顯示名稱")
+    chars = data.get("chars") or []
+    if not isinstance(chars, list) or not all(isinstance(c, str) for c in chars):
+        raise ArtStudioError("chars 必須是角色 id 清單")
+    entry: dict[str, Any] = {"names": {**((previous or {}).get("names") or {}), lang: name},
+                             "chars": list(dict.fromkeys(c.strip() for c in chars if c.strip()))}
+    for key in ("location_id", "time_of_day"):
+        value = str(data.get(key) or "").strip()
+        if value:
+            entry[key] = value
+    for key in CG_TEXT_FIELDS:
+        value = str(data.get(key) or "").strip()
+        if value or key == "desc_en":
+            entry[key] = value
+    for key in ("origin", "chapter_id"):
+        if previous and previous.get(key):
+            entry[key] = previous[key]
+    entry.setdefault("origin", "manual")
+    return entry
+
+
+def save_cg_entry(config: Any, work: Path, book_id: str, cg_id: str, data: dict[str, Any], lang: str = "zh-TW") -> dict[str, Any]:
+    """新增或更新一張 CG 的定義；``rename_from`` 有值時是改 id（只改 cg.json，劇本的引用要另外改，所以被引用時拒絕）。"""
+    if not cg_defs.CG_ID_RE.match(cg_id or ""):
+        raise ArtStudioError("CG id 必須是 cg_ 開頭、只用小寫英數與底線（例如 cg_ch003_deck_wave）")
+    doc = cg_defs.load_cg(work, book_id)
+    cgs = doc.setdefault("cgs", {})
+    old = str((data or {}).get("rename_from") or "").strip()
+    if old and old != cg_id:
+        if old not in cgs:
+            raise ArtStudioError(f"找不到要改名的 CG：{old}")
+        if cgs.get(cg_id) is not None:
+            raise ArtStudioError(f"CG id 已經存在：{cg_id}")
+        used = cg_defs.cg_refs(art_gen.load_scene_docs(work)).get(old)
+        if used:
+            raise ArtStudioError(f"{old} 還被 {'、'.join(used)} 引用；先在校對頁把這些行改成新 id 再改名")
+        previous = cgs.pop(old)
+    else:
+        previous = cgs.get(cg_id)
+    entry = _cg_entry(data, lang, previous)
+    if not entry["desc_en"]:
+        raise ArtStudioError("CG 要有英文畫面描述（desc_en）：寫動作、構圖、情緒，不必寫外觀")
+    cgs[cg_id] = entry
+    cg_defs.save_cg(config, work, doc)
+    return cgs[cg_id]
+
+
+def delete_cg_entry(config: Any, work: Path, book_id: str, cg_id: str) -> list[str]:
+    """刪除定義，回傳仍引用它的場（劇本不會被改；那些行會變成「沒有定義」的提醒）。"""
+    doc = cg_defs.load_cg(work, book_id)
+    if cg_id not in (doc.get("cgs") or {}):
+        raise ArtStudioError(f"找不到 CG：{cg_id}")
+    del doc["cgs"][cg_id]
+    cg_defs.save_cg(config, work, doc)
+    return cg_defs.cg_refs(art_gen.load_scene_docs(work)).get(cg_id, [])
+
+
+def preview_cg(work: Path, cg_id: str, data: dict[str, Any], lang: str = "zh-TW") -> dict[str, Any]:
+    """還沒存檔的設定組出來的提示詞（素材頁邊改邊看）。"""
+    try:
+        entry = _cg_entry(data, lang, None)
+    except ArtStudioError as exc:
+        return {"error": str(exc)}
+    return _cg_prompt_or_error(cg_id or "cg_preview", entry, art_gen.load_art(work))

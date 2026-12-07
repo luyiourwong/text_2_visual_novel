@@ -80,6 +80,13 @@ tr:hover td { background: color-mix(in srgb, var(--accent-soft) 35%, transparent
 .line:last-child { border-bottom: 0; }
 .line.flag { background: var(--warn-soft); }
 .line.has-error { background: var(--bad-soft); }
+/* CG（docs/38）：帶 cg 的行左邊一條色帶；下拉選單已選／未定義 */
+.line.has-cg { box-shadow: inset 3px 0 0 var(--accent); }
+.line select.cg-pick { font-size: 11px; padding: 1px 4px; max-width: 220px; color: var(--ink-3); }
+.line select.cg-pick.on { color: var(--accent); font-weight: 600; }
+.line select.cg-pick.bad { color: var(--bad); border-color: var(--bad); }
+.scene-cg { border-bottom: 1px solid var(--line); }
+.scene-cg input { font-size: 12px; }
 .type-narration .textcell { grid-column: 3 / 6; }
 .line .idx { color: var(--ink-3); font: 11px var(--mono); padding-top: 6px; }
 .line .acts { display: flex; gap: 2px; flex-wrap: wrap; }

@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import annotate, history, ingest
+from . import annotate, cg_defs, history, ingest
 from .atomic import write_atomic
 from .config import Config
 from .errors import ConfigError, SourceError, T2vnError
@@ -546,6 +546,7 @@ class Studio:
             for issue in check_scene_links(normalized, cast):
                 issues.append(pointer_issue("error", issue.path, issue.message))
         issues += fidelity_issues(normalized, chapter)
+        issues += cg_issues(normalized, self.work(book_id))
         return {"doc": normalized, "issues": issues}
 
     def save_scenes(self, book_id: str, number: int, doc: dict[str, Any], status: str | None = None) -> dict[str, Any]:
@@ -700,6 +701,21 @@ def normalize_scenes(doc: dict[str, Any], chapter_id: str) -> dict[str, Any]:
     result["chapter_id"] = chapter_id
     result["source"] = {"file_key": "chapter_text", "paragraphs": [min(paras), max(paras)] if paras else [1, 1]}
     return result
+
+
+def cg_issues(doc: dict[str, Any], work: Path) -> list[dict[str, Any]]:
+    """V13（docs/05 §7）：行的 cg 在 ``art/cg.json`` 沒有定義 → 提醒（不擋存檔）；cg.json 壞掉 → 一則整體提醒。"""
+    used = [(s, l, line["cg"]) for s, scene in enumerate(doc.get("scenes", []))
+            for l, line in enumerate(scene.get("lines", [])) if isinstance(line, dict) and isinstance(line.get("cg"), str)]
+    if not used:
+        return []
+    try:
+        defined = cg_defs.definitions(work)
+    except cg_defs.CgError as exc:
+        return [{"level": "warning", "scene": None, "line": None, "message": str(exc)}]
+    return [{"level": "warning", "scene": s, "line": l,
+             "message": f"CG {cg_id} 在 art/cg.json 沒有定義（到素材頁「CG」分頁補上，否則無法出圖）"}
+            for s, l, cg_id in used if cg_id not in defined]
 
 
 def pointer_issue(level: str, pointer: str, message: str) -> dict[str, Any]:

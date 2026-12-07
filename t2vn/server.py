@@ -747,6 +747,24 @@ def create_app(config: Config, llm_factory: Callable[[], LlmFn] | None = None, c
     async def art_put_style(book_id: str, request: Request):
         return art_studio.save_style(ctx.config, art_work(book_id), await request.json())
 
+    # ---- CG 設定（docs/38 §5）
+    @app.get("/api/books/{book_id}/art/cg")
+    def art_cg_list(book_id: str):
+        return art_studio.cg_overview(art_work(book_id), book_id, book_lang(book_id))
+
+    @app.post("/api/books/{book_id}/art/cg/preview")
+    async def art_cg_preview(book_id: str, request: Request):
+        body = await request.json()
+        return art_studio.preview_cg(art_work(book_id), str(body.get("cg_id") or ""), body.get("entry") or {}, book_lang(book_id))
+
+    @app.put("/api/books/{book_id}/art/cg/{cg_id}")
+    async def art_cg_save(book_id: str, cg_id: str, request: Request):
+        return art_studio.save_cg_entry(ctx.config, art_work(book_id), book_id, cg_id, await request.json(), book_lang(book_id))
+
+    @app.delete("/api/books/{book_id}/art/cg/{cg_id}")
+    def art_cg_delete(book_id: str, cg_id: str):
+        return {"still_used_in": art_studio.delete_cg_entry(ctx.config, art_work(book_id), book_id, cg_id)}
+
     @app.get("/api/books/{book_id}/art/appearance")
     def art_appearance_list(book_id: str):
         return art_studio.appearance_items(art_work(book_id), ctx.studio.library_dir(book_id), book_lang(book_id))

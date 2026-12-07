@@ -17,7 +17,7 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
   ctx.crumbs([{ label: "書架", href: "#/" }, { label: bookId, href: `#/book/${bookId}` }, { label: "素材" }]);
   const TAB_KEY = "assets_tab";
   let tab = (rest && rest[0]) || FE.store.get(TAB_KEY, "look") || "look";
-  if (!["list", "look", "style"].includes(tab)) tab = "look";
+  if (!["list", "look", "cg", "style"].includes(tab)) tab = "look";
   const base = `/api/books/${bookId}/art`;
   const STATUS = { planned: ["待出圖", ""], generated: ["已出圖，待挑選", "info"], selected: ["已挑選", "info"], processed: ["已處理", "ok"], final: ["定稿", "ok"] };
   const KIND = { bg: "背景", sprite: "立繪", headshot: "頭像", cg: "CG" };
@@ -26,14 +26,14 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
   const tabs = h("div", { class: "tabs" });
 
   function drawTabs() {
-    tabs.replaceChildren(...[["look", "外觀"], ["list", "素材清單"], ["style", "畫風（這本書）"]].map(([k, label]) =>
+    tabs.replaceChildren(...[["look", "外觀"], ["list", "素材清單"], ["cg", "CG"], ["style", "畫風（這本書）"]].map(([k, label]) =>
       h("div", { class: tabClass(k === tab), onclick: () => { tab = k; FE.store.set(TAB_KEY, k); drawTabs(); show(); } }, label)));
   }
   async function show() {
     closeAssetTrackers();
     body.replaceChildren(h("div", { class: "muted" }, "載入中…"));
     try {
-      body.replaceChildren(await (tab === "list" ? listPane() : tab === "look" ? lookPane() : stylePane()));
+      body.replaceChildren(await (tab === "list" ? listPane() : tab === "look" ? lookPane() : tab === "cg" ? cgPane() : stylePane()));
     } catch (error) { body.replaceChildren(h("div", { class: "card bad" }, error.message)); }
   }
   const imgUrl = (path) => `${base}/file?path=${encodeURIComponent(path)}`;
@@ -436,6 +436,95 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
         payload.profile = profileSelect.value;
         try { await api(`${base}/style`, { method: "PUT", body: payload }); toast("已儲存"); } catch (error) { fail(error); }
       } }, "儲存"));
+  }
+
+  /* ---------------------------------------------------------------- CG 設定（docs/38 §5） */
+  async function cgPane() {
+    const data = await api(`${base}/cg`, { signal: ctx.signal });
+    const wrap = h("div");
+    const TIME_NAMES = { dawn: "清晨", morning: "上午", day: "白天", dusk: "黃昏", night: "夜晚" };
+    const CG_ID = /^cg_[a-z0-9_]{1,59}$/;
+    const reload = async () => { body.replaceChildren(await cgPane()); };
+
+    function cgCard(row, isNew) {
+      const e = row.entry || {};
+      let cgId = row.cg_id;
+      const idInput = h("input", { value: cgId, style: "width:260px", placeholder: "cg_ch001_xxx", title: "英文 id；改名只限還沒被劇本引用的 CG" });
+      const name = h("input", { value: row.defined ? row.name : "", placeholder: "顯示名稱（例：浪打上甲板）", style: "width:100%" });
+      const chosen = new Set(e.chars || []);
+      const chars = h("div", { class: "row", style: "gap:10px;flex-wrap:wrap" }, data.characters.length
+        ? data.characters.map((c) => h("label", { class: "small" }, h("input", { type: "checkbox", checked: chosen.has(c.id),
+            onchange: (ev) => { ev.target.checked ? chosen.add(c.id) : chosen.delete(c.id); later(); } }), " " + c.name))
+        : h("span", { class: "muted small" }, "（cast.json 沒有角色）"));
+      const loc = h("input", { value: e.location_id || "", list: "cg_locs", placeholder: "地點 id（選填）", style: "width:220px" });
+      const time = select([["", "時段：不指定"], ...data.times.map((t) => [t, TIME_NAMES[t] || t])], e.time_of_day || "", () => later());
+      const tags = h("textarea", { rows: 2, placeholder: "1girl, 1boy, hug, from side（多人一定要寫人數標籤）" }, e.tags || "");
+      if (window.attachTagComplete) window.attachTagComplete(tags, {});
+      const desc = h("textarea", { rows: 2, placeholder: "英文畫面描述：動作、構圖、情緒（外觀交給角色標籤）" }, e.desc_en || "");
+      const notes = h("input", { value: e.notes || "", placeholder: "備註（給自己看）", style: "width:100%" });
+      const preview = h("div", { class: "small", style: "white-space:pre-wrap;font-family:var(--mono);margin-top:6px" });
+      const values = () => ({ name: name.value, chars: [...chosen], location_id: loc.value.trim(), time_of_day: time.value,
+                              tags: tags.value, desc_en: desc.value, notes: notes.value });
+      let timer = null;
+      function later() { clearTimeout(timer); timer = setTimeout(paint, 400); }
+      async function paint() {
+        try {
+          const p = await api(`${base}/cg/preview`, { body: { cg_id: idInput.value.trim(), entry: values() } });
+          preview.replaceChildren(p.error ? h("span", { style: "color:var(--bad)" }, "✖ " + p.error)
+            : h("div", {}, h("div", {}, h("strong", {}, "正向："), p.positive), h("div", { class: "muted" }, h("strong", {}, "負向："), p.negative),
+              ...(p.warnings || []).map((w) => h("div", { style: "color:var(--warn)" }, "⚠ " + w))));
+        } catch (_) { /* 預覽失敗不打斷編輯 */ }
+      }
+      for (const el of [name, loc, tags, desc]) el.addEventListener("input", later);
+      async function save() {
+        const newId = idInput.value.trim();
+        if (!CG_ID.test(newId)) { toast("CG id 要 cg_ 開頭、只用小寫英數與底線", "bad"); return; }
+        const payload = values();
+        if (!isNew && row.defined && newId !== cgId) payload.rename_from = cgId;
+        try {
+          await api(`${base}/cg/${encodeURIComponent(newId)}`, { method: "PUT", body: payload });
+          toast("已存檔"); reload();
+        } catch (error) { fail(error); }
+      }
+      async function remove() {
+        const where = row.used_in.length ? `\n仍被這些場引用：${row.used_in.join("、")}（劇本不會被改，那些行會變成「未定義」）` : "";
+        if (!(await FE.confirm(`刪除 CG 設定「${row.name}」？${where}`, { danger: true, ok: "刪除" }))) return;
+        try { await api(`${base}/cg/${encodeURIComponent(cgId)}`, { method: "DELETE" }); toast("已刪除"); reload(); } catch (error) { fail(error); }
+      }
+      const status = row.asset ? badge((STATUS[row.asset.status] || [row.asset.status])[0], (STATUS[row.asset.status] || [])[1])
+        : badge(row.used_in.length ? "還沒掃進素材清單" : "沒有被引用", "warn");
+      const head = h("div", { class: "row" },
+        isNew ? h("strong", {}, "新增 CG") : h("strong", {}, row.defined ? row.name : row.cg_id),
+        !isNew && !row.defined ? badge("劇本有用到，但還沒定義", "bad") : "", isNew ? "" : status,
+        h("span", { class: "muted small" }, row.used_in.length ? `用在：${row.used_in.join("、")}` : ""), h("span", { class: "grow" }),
+        row.asset && row.asset.status === "processed" ? h("img", { src: imgUrl(row.asset.file) + `&t=${Date.now()}`, style: "height:54px;border-radius:4px" }) : "");
+      const grid = (label, el) => h("div", { style: "margin-bottom:8px" }, h("div", { class: "small" }, h("strong", {}, label)), el);
+      const card = h("div", { class: "card" }, head,
+        h("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:0 16px;margin-top:8px" },
+          grid("id", idInput), grid("顯示名稱", name),
+          h("div", { style: "grid-column:1/-1" }, grid("畫面上的角色", chars)),
+          grid("地點", loc), grid("時段", time),
+          h("div", { style: "grid-column:1/-1" }, grid("標籤（tags）", tags)),
+          h("div", { style: "grid-column:1/-1" }, grid("畫面描述（desc_en）", desc)),
+          h("div", { style: "grid-column:1/-1" }, grid("備註", notes))),
+        h("details", {}, h("summary", { class: "small" }, "提示詞預覽"), preview),
+        h("div", { class: "row", style: "margin-top:8px" },
+          h("button", { class: "primary sm", onclick: save }, isNew ? "新增" : "存檔"),
+          !isNew && row.defined ? h("button", { class: "ghost sm", onclick: remove }, "刪除") : "",
+          !isNew && row.defined ? h("a", { class: "small", href: `#/book/${bookId}/assets/list` }, "到素材清單出圖") : ""));
+      paint();
+      return card;
+    }
+
+    const defined = data.cgs.filter((r) => r.defined), missing = data.cgs.filter((r) => !r.defined);
+    wrap.append(
+      h("div", { class: "card small muted" }, "CG 是蓋住背景與立繪的整頁事件圖。這裡設定每張 CG 畫什麼；哪幾行顯示它，在「章節校對」每一行的 CG 下拉或每場的「CG：第 a～b 行」設定。",
+        "存檔後到「素材清單」按「重新掃描場景」，CG 才會出現在出圖清單。"),
+      h("datalist", { id: "cg_locs" }, data.locations.map((v) => h("option", { value: v }))),
+      ...missing.map((r) => cgCard(r, false)),
+      ...defined.map((r) => cgCard(r, false)),
+      cgCard({ cg_id: "", defined: false, entry: null, name: "", used_in: [], asset: null }, true));
+    return wrap;
   }
 
   ctx.view(h("h1", {}, "素材"), tabs, body);

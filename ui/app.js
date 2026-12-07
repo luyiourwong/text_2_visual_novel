@@ -352,6 +352,10 @@ async function viewEditor(bookId, number, ctx) {
   ]);
   const lang = book.book.lang;
   const bible = await FE.api(`/api/books/${bookId}/bible`, { signal: ctx.signal }).catch(() => ({ locations: [], bgm: [] }));
+  // CG（docs/38 §5）：定義在素材頁「CG」分頁；這裡只讓行指向某張 CG。讀不到就當沒有定義（存檔不受影響）
+  const cgInfo = await FE.api(`/api/books/${bookId}/art/cg`, { signal: ctx.signal }).catch(() => ({ cgs: [] }));
+  const cgDefined = new Map(cgInfo.cgs.filter((c) => c.defined).map((c) => [c.cg_id, c.name]));
+  const CG_ID = /^cg_[a-z0-9_]{1,59}$/;
   const labels = { locs: Object.fromEntries(bible.locations.map((e) => [e.id, e.label])), bgms: Object.fromEntries(bible.bgm.map((e) => [e.id, e.label])) };
   const bookName = (book.book.display_name || {})[lang] || bookId;
   const chapter = data.chapter;
@@ -442,7 +446,7 @@ async function viewEditor(bookId, number, ctx) {
   function lineRow(scene, s, line, l) {
     const type = line.type;
     const mine = issuesFor(s, l);
-    const row = h("div", { class: `line type-${type}` + (line._flag ? " flag" : "") + (mine.some((i) => i.level === "error") ? " has-error" : "") });
+    const row = h("div", { class: `line type-${type}` + (line.cg ? " has-cg" : "") + (line._flag ? " flag" : "") + (mine.some((i) => i.level === "error") ? " has-error" : "") });
     const changed = () => { touch(); };
     const typeSel = select([["narration", "旁白"], ["dialogue", "台詞"], ["direction", "演出"]], type, (v) => { convertLine(scene, line, v); changed(); drawScenes(); }, "type");
     if (type === "choice") { row.append(h("div", { class: "idx" }, l + 1), h("div", {}, "選項"), h("div", { style: "grid-column:3/-1" }, "（互動選項請直接編輯檔案；編輯器暫不支援）")); return row; }
@@ -455,7 +459,7 @@ async function viewEditor(bookId, number, ctx) {
       const text = h("textarea", { rows: 1, oninput: (e) => { line.text = e.target.value; count.textContent = `${line.text.length}/90`; count.className = "count" + (line.text.length > 90 ? " over" : ""); autosize(e.target); changed(); } });
       text.value = line.text || ""; setTimeout(() => autosize(text), 0);
       const para = h("input", { type: "number", min: 1, max: paragraphs.length, value: line.source_para, style: "width:54px", title: "來源段落", oninput: (e) => { line.source_para = Number(e.target.value); changed(); }, onfocus: () => focusPara(line.source_para) });
-      const cell = h("div", { class: "textcell" }, text, count);
+      const cell = h("div", { class: "textcell" }, text, h("div", { class: "row", style: "gap:6px;align-items:center" }, count, cgSelect(line)));
       if (type === "narration") row.append(h("div", { class: "idx" }, l + 1), typeSel, cell, para, acts());
       else row.append(h("div", { class: "idx" }, (line._flag ? "?" : "") + (l + 1)), typeSel, speaker, expr, cell, para, acts());
     }
@@ -471,8 +475,46 @@ async function viewEditor(bookId, number, ctx) {
     return row;
   }
 
+  /* 每行的 CG：已定義的 CG ＋（若有）目前指向、但還沒定義的 id（標紅） */
+  function cgSelect(line) {
+    const current = line.cg || "";
+    const pairs = [["", "CG：無"], ...[...cgDefined].map(([id, name]) => [id, `CG：${name}`])];
+    if (current && !cgDefined.has(current)) pairs.push([current, `CG：${current}（未定義）`]);
+    const el = select(pairs, current, (v) => { v ? (line.cg = v) : delete line.cg; touch(); drawScenes(); }, "cg-pick");
+    el.title = current && !cgDefined.has(current) ? "這張 CG 在素材頁還沒有定義，出圖會失敗" : "這一行顯示的 CG（連續同一張＝同一段 CG）";
+    if (current) el.classList.add(cgDefined.has(current) ? "on" : "bad");
+    return el;
+  }
+
+  /* 一場內把第 a～b 行（1 起算）設成同一張 CG，或清掉；只動旁白與台詞（演出行不帶 cg） */
+  function cgRangeBar(scene) {
+    const n = scene.lines.length;
+    const id = h("input", { list: "cgs", placeholder: "cg_ch001_xxx", style: "width:200px", title: "CG id：可選已定義的，或輸入新的（之後到素材頁「CG」分頁補設定）" });
+    const from = h("input", { type: "number", min: 1, max: n, value: 1, style: "width:54px" });
+    const to = h("input", { type: "number", min: 1, max: n, value: Math.min(n, 3), style: "width:54px" });
+    const apply = (value) => {
+      const a = Number(from.value), b = Number(to.value);
+      if (!(a >= 1 && b >= a && b <= n)) { toast(`行號範圍要在 1～${n}，且起點不大於終點`, "bad"); return; }
+      if (value && !CG_ID.test(value)) { toast("CG id 要 cg_ 開頭、只用小寫英數與底線", "bad"); return; }
+      let count = 0;
+      for (const line of scene.lines.slice(a - 1, b)) {
+        if (line.type !== "narration" && line.type !== "dialogue") continue;
+        value ? (line.cg = value) : delete line.cg;
+        count += 1;
+      }
+      touch(); drawScenes();
+      toast(value ? `第 ${a}～${b} 行：${count} 行設為 ${value}${cgDefined.has(value) ? "" : "（還沒定義，記得到素材頁補）"}` : `第 ${a}～${b} 行：清掉 ${count} 行的 CG`);
+    };
+    return h("div", { class: "scene-cg row small", style: "gap:6px;padding:4px 10px;align-items:center" },
+      h("span", { class: "muted" }, "CG："), id, "第", from, "～", to, "行",
+      h("button", { class: "ghost sm", onclick: () => apply(id.value.trim()) }, "套用"),
+      h("button", { class: "ghost sm", onclick: () => apply("") }, "清除"),
+      h("a", { class: "small", href: `#/book/${bookId}/assets/cg`, style: "margin-left:auto" }, "到素材頁設定 CG"));
+  }
+
   function convertLine(scene, line, type) {
     const base = { source_para: line.source_para || 1 };
+    if (line.cg && type !== "direction") base.cg = line.cg;   // 旁白⇄台詞保留 CG；演出行不帶 cg
     for (const k of Object.keys(line)) delete line[k];
     Object.assign(line, base);
     line.type = type;
@@ -522,7 +564,7 @@ async function viewEditor(bookId, number, ctx) {
       select([["", "＋加入角色"], ...charPairs.filter(([id]) => id !== "player" && !present.has(id))], "", (v) => { if (v) { scene.cast.push({ char_id: v, expr: "neutral", pos: "center" }); touch(); drawScenes(); } }));
     const lines = scene.lines.map((line, l) => ({ line, l })).filter(({ line, l }) => !onlyFlagged || line._flag || issuesFor(s, l).length)
       .map(({ line, l }) => lineRow(scene, s, line, l));
-    return h("div", { class: "scene" }, head, cast, ...(lines.length ? lines : [h("div", { class: "muted small", style: "padding:10px" }, "（沒有符合的行）")]));
+    return h("div", { class: "scene" }, head, cast, cgRangeBar(scene), ...(lines.length ? lines : [h("div", { class: "muted small", style: "padding:10px" }, "（沒有符合的行）")]));
   }
   function drawScenes() {
     const generic = issues.filter((i) => i.scene == null);
@@ -530,6 +572,7 @@ async function viewEditor(bookId, number, ctx) {
       ...(generic.length ? [h("div", { class: "card" }, generic.map((i) => h("div", { class: "note " + i.level }, (i.level === "error" ? "✖ " : "⚠ ") + i.message)))] : []),
       h("datalist", { id: "locs" }, [...new Set([...data.known_locations, ...bible.locations.map((e) => e.id)])].map((v) => h("option", { value: v }, labels.locs[v] || ""))),
       h("datalist", { id: "bgms" }, [...new Set([...data.known_bgm, ...bible.bgm.map((e) => e.id)])].map((v) => h("option", { value: v }, labels.bgms[v] || ""))),
+      h("datalist", { id: "cgs" }, [...cgDefined].map(([v, name]) => h("option", { value: v }, name))),
       ...doc.scenes.map(sceneCard));
   }
   function drawAll() { drawIssues(); drawSource(); }
