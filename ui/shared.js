@@ -13,7 +13,7 @@ const WEATHER = [["", "（天氣）"], ["clear", "晴"], ["cloudy", "陰"], ["ra
 
 const STATE_LABEL = { none: ["未標註", ""], draft: ["待校對", "warn"], reviewed: ["已校對", "ok"] };
 const OUTLINE_LABEL = { library: ["書庫章綱", "info"], extract: ["已抽取", "info"], none: ["無", ""] };
-const KIND_LABEL = { annotate: "AI 標註", extract: "抽取章綱與角色", art: "出圖（ComfyUI）",
+const KIND_LABEL = { annotate: "AI 標註", cg_suggest: "CG 建議", extract: "抽取章綱與角色", art: "出圖（ComfyUI）",
   tts: "語音生成", export: "匯出 Ren'Py", verify: "自動驗收", package: "打包 Windows 版",
   comic: "漫畫（t2c）" };
 const ITEM_ICON = { pending: ["○", ""], running: ["●", "info"], done: ["✔", "ok"],

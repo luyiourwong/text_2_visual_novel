@@ -176,3 +176,8 @@ code { font: 12px var(--mono); background: var(--side); padding: 0 4px; border-r
 
 /* 避免 .chip / .row / .stack 的 display:flex 蓋掉 HTML [hidden] */
 [hidden] { display: none !important; }
+
+/* CG 建議（docs/38 §6） */
+.line.cg-sug { outline: 2px dashed var(--accent, #c80); outline-offset: -2px; }
+.cg-suggest summary { cursor: pointer; }
+.cg-sug-card { border-top: 1px solid var(--line, #ddd); padding: 8px 0; display: flex; flex-direction: column; gap: 4px; }

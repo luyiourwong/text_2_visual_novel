@@ -22,7 +22,7 @@ from .errors import JobStopped as LegacyJobStopped
 FE_JOBS_BASE = "/api/fe-jobs"
 
 TITLES = {
-    "annotate": "AI 標註", "extract": "抽取章綱與角色", "art": "出圖（ComfyUI）",
+    "annotate": "AI 標註", "cg_suggest": "CG 建議", "extract": "抽取章綱與角色", "art": "出圖（ComfyUI）",
     "tts": "語音生成", "export": "匯出 Ren'Py", "verify": "自動驗收", "package": "打包 Windows 版",
     "comic": "漫畫（t2c）",
 }

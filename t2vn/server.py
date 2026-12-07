@@ -26,6 +26,7 @@ from .extract import extract_book
 from . import art_cards, art_cards_studio, art_gen, art_studio, audio_gen, bible, candidate_files, export_studio, history, jobrecords, overview, style_edit
 from . import sherpa_tts, voice_gen, voice_lines
 from . import comic
+from . import cg_suggest
 from .chunked import chunk_chars_for
 from .llm import LlmError, LlmFn, key_status, make_executor
 from .settings import apply_settings, check_connection, read_settings, store_key
@@ -44,7 +45,7 @@ FEKIT_DIR = REPO_ROOT / "vendor" / "fekit"
 TEMPLATES = REPO_ROOT / "templates"
 
 ALLOWED_EXTS = {".txt", ".md", ".markdown", ".text", ".docx", ".epub"}
-JOB_KINDS = ("annotate", "extract")
+JOB_KINDS = ("annotate", "extract", "cg_suggest")
 ART_JOB_KIND = "art"
 JOB_RECORDS_KEEP = 50
 STYLE_REL = Path(bible.STYLE_FILE)
@@ -586,6 +587,17 @@ def create_app(config: Config, llm_factory: Callable[[], LlmFn] | None = None, c
             if kind == "extract":
                 return extract_book(work, numbers, llm, book_id, lang, force, j.say, lambda: j.stop_requested,
                                     hooks=hooks, on_chapter=lambda n, state, note: jobs.item(j, n, state, note))
+            if kind == "cg_suggest":
+                done, failed = [], []
+                for number in numbers:
+                    if j.stop_requested:
+                        j.say("stopped")
+                        break
+                    jobs.item(j, number, "running")
+                    result = cg_suggest.suggest_chapter_to_disk(config_now, work, number, llm, book_id, lang, log=j.say, hooks=hooks)
+                    jobs.item(j, number, {"ok": "done", "missing": "skipped"}.get(result.status, "error"), result.note)
+                    (done if result.status == "ok" else failed if result.status == "error" else []).append(number)
+                return {"done": done, "failed": failed}
             outlines, notes, roles = studio.annotation_context(book_id)
             done, failed = [], []
             for number in numbers:
@@ -764,6 +776,25 @@ def create_app(config: Config, llm_factory: Callable[[], LlmFn] | None = None, c
     @app.delete("/api/books/{book_id}/art/cg/{cg_id}")
     def art_cg_delete(book_id: str, cg_id: str):
         return {"still_used_in": art_studio.delete_cg_entry(ctx.config, art_work(book_id), book_id, cg_id)}
+
+    # ---- CG 建議（docs/38 §6）
+    @app.get("/api/books/{book_id}/chapters/{number}/cg-suggestions")
+    def cg_suggestions_get(book_id: str, number: int):
+        return {"doc": cg_suggest.load_suggestions(ctx.studio.work(book_id), f"ch{number:03d}")}
+
+    @app.post("/api/books/{book_id}/chapters/{number}/cg-suggestions/{suggestion_id}/accept")
+    async def cg_suggestion_accept(book_id: str, number: int, suggestion_id: str, request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        suggestion = cg_suggest.accept_suggestion(ctx.config, ctx.studio, book_id, number, suggestion_id,
+                                                  body if isinstance(body, dict) else {}, book_lang(book_id))
+        return {"suggestion": suggestion, "chapter": ctx.studio.get_chapter(book_id, number)}
+
+    @app.post("/api/books/{book_id}/chapters/{number}/cg-suggestions/{suggestion_id}/reject")
+    def cg_suggestion_reject(book_id: str, number: int, suggestion_id: str):
+        return {"suggestion": cg_suggest.reject_suggestion(ctx.config, ctx.studio.work(book_id), f"ch{number:03d}", suggestion_id)}
 
     @app.get("/api/books/{book_id}/art/appearance")
     def art_appearance_list(book_id: str):

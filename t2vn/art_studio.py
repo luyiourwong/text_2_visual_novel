@@ -112,6 +112,9 @@ def get_style(work: Path, config: Any = None) -> dict[str, Any]:
             "kind": str(comfy.get("kind") or "anima"),
             "profile": str(comfy.get("profile") or ""),
             "unet": comfy.get("unet", ""), "clip": comfy.get("clip", ""), "vae": comfy.get("vae", ""),
+            # CG（docs/38 §2.5）：附加標籤與每章建議上限
+            "cg_extra": str((art_prompts.merge_art(art).get("cg") or {}).get("extra") or ""),
+            "cg_max_per_chapter": (art_prompts.merge_art(art).get("cg") or {}).get("max_per_chapter", 2),
             "resolved": art_gen.describe_profile(art, config),   # 這本書實際會用哪一組（介面顯示用）
             # 設定頁 asset_profiles 另外指定的類型（docs/31 §4.2）：類型 → 那一類實際用的組
             "resolved_by_kind": {k: art_gen.describe_profile(art, config, k)
@@ -144,6 +147,19 @@ def save_style(config: Any, work: Path, data: dict[str, Any]) -> dict[str, Any]:
             raise ArtStudioError("candidates must be between 1 and 16")
         comfy["candidates"] = count
     art["comfy"] = comfy
+    if "cg_extra" in data or "cg_max_per_chapter" in data:
+        cg = dict(art.get("cg") or {})
+        if "cg_extra" in data:
+            cg["extra"] = str(data["cg_extra"] or "").strip()
+        if "cg_max_per_chapter" in data:
+            try:
+                limit = int(data["cg_max_per_chapter"])
+            except (TypeError, ValueError):
+                raise ArtStudioError("CG 每章建議上限要是 0–10 的整數") from None
+            if limit < 0 or limit > 10:
+                raise ArtStudioError("CG 每章建議上限要是 0–10 的整數")
+            cg["max_per_chapter"] = limit
+        art["cg"] = cg
     art_gen.save_art(config, work, art)
     return get_style(work, config)
 

@@ -426,6 +426,8 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
       field("extra", "全部圖共用的標籤", "例如 watercolor, soft colors", false, true),
       field("negative", "負面提示詞", "預設已含 worst quality, watermark 等", false, true),
       field("candidates", "每項出幾張候選圖", "1–16，預設 4"),
+      field("cg_extra", "CG 共用的標籤", "只加在 CG 上，例如 cinematic lighting", false, true),
+      field("cg_max_per_chapter", "CG 建議每章最多幾張", "0–10，預設 2；0＝AI 不建議"),
     ];
     return h("div", { class: "card" },
       h("p", { class: "small muted" }, "這一頁只有「這本書」的畫風；模型、profile 與 ComfyUI 位址是全域設定（漫畫與 VN 共用）。已經出過的圖不受影響，重新出圖才會套用。"),

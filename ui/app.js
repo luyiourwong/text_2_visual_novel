@@ -356,6 +356,9 @@ async function viewEditor(bookId, number, ctx) {
   const cgInfo = await FE.api(`/api/books/${bookId}/art/cg`, { signal: ctx.signal }).catch(() => ({ cgs: [] }));
   const cgDefined = new Map(cgInfo.cgs.filter((c) => c.defined).map((c) => [c.cg_id, c.name]));
   const CG_ID = /^cg_[a-z0-9_]{1,59}$/;
+  // CG 建議（docs/38 §6）：art/cg_suggestions/chNNN.json；讀不到就當沒有
+  let cgSuggest = data.scenes ? ((await FE.api(`/api/books/${bookId}/chapters/${number}/cg-suggestions`, { signal: ctx.signal }).catch(() => ({ doc: null }))).doc) : null;
+  let cgTracker = null;
   const labels = { locs: Object.fromEntries(bible.locations.map((e) => [e.id, e.label])), bgms: Object.fromEntries(bible.bgm.map((e) => [e.id, e.label])) };
   const bookName = (book.book.display_name || {})[lang] || bookId;
   const chapter = data.chapter;
@@ -414,6 +417,7 @@ async function viewEditor(bookId, number, ctx) {
   ctx.signal.addEventListener("abort", () => {
     document.removeEventListener("keydown", onKey);
     clearTimeout(checkTimer);
+    if (cgTracker) cgTracker.close();
   }, { once: true });
 
   function usedParas() {
@@ -446,7 +450,9 @@ async function viewEditor(bookId, number, ctx) {
   function lineRow(scene, s, line, l) {
     const type = line.type;
     const mine = issuesFor(s, l);
-    const row = h("div", { class: `line type-${type}` + (line.cg ? " has-cg" : "") + (line._flag ? " flag" : "") + (mine.some((i) => i.level === "error") ? " has-error" : "") });
+    const sug = pendingAt(scene.scene_id, l + 1);
+    const row = h("div", { class: `line type-${type}` + (line.cg ? " has-cg" : "") + (sug ? " cg-sug" : "") + (line._flag ? " flag" : "") + (mine.some((i) => i.level === "error") ? " has-error" : ""),
+      id: `line-${s}-${l}`, title: sug ? `CG 建議 ${sug.suggestion_id}：${(sug.names || {})[lang] || sug.cg_id}` : undefined });
     const changed = () => { touch(); };
     const typeSel = select([["narration", "旁白"], ["dialogue", "台詞"], ["direction", "演出"]], type, (v) => { convertLine(scene, line, v); changed(); drawScenes(); }, "type");
     if (type === "choice") { row.append(h("div", { class: "idx" }, l + 1), h("div", {}, "選項"), h("div", { style: "grid-column:3/-1" }, "（互動選項請直接編輯檔案；編輯器暫不支援）")); return row; }
@@ -484,6 +490,96 @@ async function viewEditor(bookId, number, ctx) {
     el.title = current && !cgDefined.has(current) ? "這張 CG 在素材頁還沒有定義，出圖會失敗" : "這一行顯示的 CG（連續同一張＝同一段 CG）";
     if (current) el.classList.add(cgDefined.has(current) ? "on" : "bad");
     return el;
+  }
+
+  /* ---- CG 建議（docs/38 §6）：AI 挑段落 → 逐條採用（寫場景 cg 與 cg.json）或略過 */
+  const pending = () => ((cgSuggest && cgSuggest.suggestions) || []).filter((x) => x.status === "pending");
+  function pendingAt(sceneId, n) { return pending().find((x) => x.scene_id === sceneId && n >= x.first_line && n <= x.last_line); }
+  async function reloadSuggestions() {
+    cgSuggest = (await api(`/api/books/${bookId}/chapters/${number}/cg-suggestions`)).doc;
+    drawScenes();
+  }
+  async function startSuggest() {
+    if (pending().length && !(await FE.confirm("重跑會換掉還沒處理的建議（已採用的保留）。繼續？", { ok: "重跑" }))) return;
+    try {
+      const body = { kind: "cg_suggest", chapters: [number] };
+      const executor = Executors.value();
+      if (executor) body.executor = executor;
+      const job = await api(`/api/books/${bookId}/jobs`, { body });
+      Panel.attach(job.id);
+      toast("已開始 CG 建議；完成後會自動顯示在這裡");
+      cgTracker = FE.jobs.watch(job.id, { base: "/api/fe-jobs", onend: (j) => {
+        cgTracker = null;
+        if (j.status === "done") reloadSuggestions().catch(fail); else { toast("CG 建議沒有完成，看右側面板的紀錄", "bad"); drawScenes(); }
+      } });
+      drawScenes();
+    } catch (error) { fail(error); }
+  }
+  function jumpTo(x) {
+    const s = doc.scenes.findIndex((sc) => sc.scene_id === x.scene_id);
+    const el = document.getElementById(`line-${s}-${x.first_line - 1}`);
+    if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+  function suggestionCard(x) {
+    const sceneNo = doc.scenes.findIndex((sc) => sc.scene_id === x.scene_id) + 1;
+    const id = h("input", { value: x.cg_id, style: "width:240px", title: "CG id（可改；改成已定義的 id 就沿用那張的設定）" });
+    const tags = h("input", { value: x.tags || "", style: "width:100%", placeholder: "tags（要有人數標籤）" });
+    const desc = h("textarea", { rows: 2, style: "width:100%" }, x.desc_en);
+    const prompt = h("div", { class: "small muted", style: "white-space:pre-wrap;margin-top:4px" });
+    const preview = async () => {
+      try {
+        const entry = { name: (x.names || {})[lang] || x.cg_id, chars: x.chars, location_id: x.location_id, time_of_day: x.time_of_day, tags: tags.value, desc_en: desc.value };
+        const r = await api(`/api/books/${bookId}/art/cg/preview`, { body: { cg_id: id.value.trim(), entry } });
+        prompt.textContent = r.error ? "⚠ " + r.error : "提示詞：" + r.positive + ((r.warnings || []).length ? "\n⚠ " + r.warnings.join("\n⚠ ") : "");
+      } catch (error) { prompt.textContent = "⚠ " + error.message; }
+    };
+    const accept = async () => {
+      if (FE.dirty.is()) { toast("先存檔再採用（採用會直接改場景檔）", "bad"); return; }
+      const cgId = id.value.trim();
+      if (!CG_ID.test(cgId)) { toast("CG id 要 cg_ 開頭、只用小寫英數與底線", "bad"); return; }
+      try {
+        const r = await api(`/api/books/${bookId}/chapters/${number}/cg-suggestions/${x.suggestion_id}/accept`, { body: { cg_id: cgId, tags: tags.value, desc_en: desc.value } });
+        doc.scenes = r.chapter.scenes.scenes; issues = r.chapter.issues;
+        if (!cgDefined.has(r.suggestion.cg_id)) cgDefined.set(r.suggestion.cg_id, (x.names || {})[lang] || r.suggestion.cg_id);
+        cgSuggest.suggestions = cgSuggest.suggestions.map((s) => (s.suggestion_id === x.suggestion_id ? r.suggestion : s));
+        toast(`已採用：第 ${x.first_line}～${x.last_line} 行設為 ${r.suggestion.cg_id}；到素材頁出圖`);
+        drawAll();
+      } catch (error) { fail(error); }
+    };
+    const reject = async () => {
+      try {
+        const r = await api(`/api/books/${bookId}/chapters/${number}/cg-suggestions/${x.suggestion_id}/reject`, { body: {} });
+        cgSuggest.suggestions = cgSuggest.suggestions.map((s) => (s.suggestion_id === x.suggestion_id ? r.suggestion : s));
+        drawScenes();
+      } catch (error) { fail(error); }
+    };
+    tags.addEventListener("change", preview); desc.addEventListener("change", preview); id.addEventListener("change", preview);
+    preview();
+    const who = (x.chars || []).map((c) => (chars[c] && chars[c].names[lang]) || c).join("、") || "（無人物）";
+    return h("div", { class: "cg-sug-card" },
+      h("div", { class: "row small", style: "gap:6px;align-items:center" },
+        h("strong", {}, (x.names || {})[lang] || x.cg_id),
+        h("a", { href: "javascript:void 0", onclick: () => jumpTo(x) }, `場 ${sceneNo} 第 ${x.first_line}～${x.last_line} 行`),
+        h("span", { class: "muted" }, "· " + who),
+        h("span", { class: "grow" }),
+        h("button", { class: "sm primary", onclick: accept }, "採用"),
+        h("button", { class: "sm ghost", onclick: reject }, "略過")),
+      x.reason ? h("div", { class: "small" }, "理由：" + x.reason) : "",
+      h("div", { class: "row small", style: "gap:6px;margin-top:4px" }, "id", id),
+      tags, desc, prompt);
+  }
+  function suggestPanel() {
+    const all = (cgSuggest && cgSuggest.suggestions) || [];
+    const open = pending();
+    const done = all.filter((x) => x.status === "accepted").length, skipped = all.filter((x) => x.status === "rejected").length;
+    const summary = !cgSuggest ? "還沒跑過。AI 會挑出值得畫成整頁 CG 的段落（每章上限在素材頁「畫風」設定）。"
+      : `${open.length} 條待處理` + (done ? `，已採用 ${done}` : "") + (skipped ? `，已略過 ${skipped}` : "") + (all.length ? "" : "（AI 認為本章沒有值得的畫面）");
+    return h("details", { class: "card cg-suggest", open: open.length > 0 },
+      h("summary", {}, h("strong", {}, "CG 建議"), h("span", { class: "muted small" }, "　" + summary)),
+      h("div", { class: "row small", style: "gap:6px;margin:6px 0" },
+        h("button", { class: "sm", disabled: !!cgTracker, onclick: startSuggest }, cgTracker ? "建議中…" : cgSuggest ? "重新建議" : "請 AI 建議 CG"),
+        h("span", { class: "muted" }, "採用前可改 id、tags、英文描述；虛線框＝建議的範圍。")),
+      ...open.map(suggestionCard));
   }
 
   /* 一場內把第 a～b 行（1 起算）設成同一張 CG，或清掉；只動旁白與台詞（演出行不帶 cg） */
@@ -570,6 +666,7 @@ async function viewEditor(bookId, number, ctx) {
     const generic = issues.filter((i) => i.scene == null);
     scenesPane.replaceChildren(
       ...(generic.length ? [h("div", { class: "card" }, generic.map((i) => h("div", { class: "note " + i.level }, (i.level === "error" ? "✖ " : "⚠ ") + i.message)))] : []),
+      suggestPanel(),
       h("datalist", { id: "locs" }, [...new Set([...data.known_locations, ...bible.locations.map((e) => e.id)])].map((v) => h("option", { value: v }, labels.locs[v] || ""))),
       h("datalist", { id: "bgms" }, [...new Set([...data.known_bgm, ...bible.bgm.map((e) => e.id)])].map((v) => h("option", { value: v }, labels.bgms[v] || ""))),
       h("datalist", { id: "cgs" }, [...cgDefined].map(([v, name]) => h("option", { value: v }, name))),
