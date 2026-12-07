@@ -159,3 +159,45 @@ def test_placeholders_never_overwrite_real_cg(tmp_path):
     with Image.open(game / "images" / "cg" / "cg_a.png") as image:
         assert image.size == (10, 10)
 
+
+
+# ------------------------------------------------------------------ 畫廊（docs/38 §9）
+
+def test_gallery_lists_cgs_in_story_order_with_names_and_padding():
+    _text, out = body([n("a", "cg_wave"), n("b", "cg_hug"), n("c", "cg_wave"), n("d")],
+                      cg_names={"cg_wave": "浪[打]{甲板}", "cg_hug": '擁"抱'})
+    gallery = out.files["vn_gallery.rpy"]
+    assert out.manifest["gallery"] == {"file": "vn_gallery.rpy", "count": 2}
+    assert '    ("cg_wave", "浪[[打]{{甲板}"),\n    ("cg_hug", "擁\\"抱"),\n]' in gallery
+    assert "        grid 3 1:\n" in gallery and gallery.count("            null\n") == 1  # 2 張補 1 格
+    assert 'config.always_shown_screens.append("vn_gallery_entry")' in gallery
+    assert "if renpy.seen_image(vn_cg):" in gallery and 'use game_menu("CG 鑑賞", scroll="viewport"):' in gallery
+    assert "screen vn_cg_view(cg):" in gallery and 'key "game_menu" action Hide("vn_cg_view")' in gallery
+
+
+def test_gallery_full_rows_have_no_padding():
+    _text, out = body([n("a", "cg_a"), n("b", "cg_b"), n("c", "cg_c")])
+    gallery = out.files["vn_gallery.rpy"]
+    assert "        grid 3 1:\n" in gallery and "            null\n" not in gallery
+
+
+def test_no_cg_means_no_gallery():
+    _text, out = body([n("a"), d("b", "smile")])
+    assert "vn_gallery.rpy" not in out.files and out.manifest["gallery"] is None
+
+
+def test_export_removes_stale_gallery_when_cgs_are_gone(tmp_path):
+    config, work, renpy = make_env(tmp_path)
+    _with_cg(work)
+    (work / "assets" / "bg").mkdir(parents=True)
+    (work / "assets" / "bg" / "bg_scrapyard_dawn.png").write_bytes(b"png")
+    export_book(config, "bk", [1], renpy, placeholders=True)
+    game = renpy / "game"
+    assert (game / "vn_gallery.rpy").is_file()
+    path = work / "scenes" / "ch001.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["scenes"][0]["lines"][0]["cg"]
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    result = export_book(config, "bk", [1], renpy, placeholders=True)
+    assert not (game / "vn_gallery.rpy").exists() and any("vn_gallery.rpy removed" in w for w in result.warnings)
+    assert [i for i in check_project(renpy) if i["level"] == "error"] == []

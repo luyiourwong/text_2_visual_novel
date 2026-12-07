@@ -9,6 +9,7 @@
     ["input", "輸入"],
     ["main_loop_ending", "主循環與結局"],
     ["restart", "重開"],
+    ["gallery", "CG 畫廊"],
   ];
   const JOB_TITLE = {
     running: "執行中",
@@ -54,6 +55,7 @@
   function caseBadge(value) {
     if (value === true) return badge("通過", "ok");
     if (value === false) return badge("失敗", "bad");
+    if (value === "skip") return badge("不適用", "");
     return badge("未知", "");
   }
 

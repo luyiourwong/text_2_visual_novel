@@ -174,3 +174,4 @@ label ch001_sc01:
 - CG 期間換表情只記錄、不輸出 `show`。
 - `vn_images.rpy` 宣告 `image <cg_id> = "images/cg/<cg_id>.png"`；素材從 `assets/cg/` 複製；`vn_export.json` 多一個 `cgs` 清單（`asset_id`、`file`、`label`、`present`）。
 - 缺 CG 圖同缺背景：沒給 `--placeholders` 就中止並列出 id；佔位圖是 1920×1080 深灰底加名稱。
+- 有用到 CG 時多寫 `game/vn_gallery.rpy`（CG 畫廊，docs/38 §9）：主選單左下「CG 鑑賞」、看過才解鎖（`renpy.seen_image`）。不改範本的 `screens.rpy`。這次沒有 CG 時刪掉舊的 `vn_gallery.rpy`；`vn_export.json` 的 `gallery` 是 `{"file", "count"}` 或 `null`。自動驗收多一項 `v6_gallery`（沒有畫廊時顯示「不適用」）。

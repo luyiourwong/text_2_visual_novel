@@ -102,6 +102,82 @@ def escape_text(text: str) -> str:
     return (text.replace(backslash, backslash * 2).replace('"', backslash + '"').replace("[", "[[").replace("{", "{{"))
 
 
+GALLERY_FILE = "vn_gallery.rpy"
+GALLERY_COLS = 3
+THUMB = (384, 216)
+
+
+def render_gallery(cgs: list[dict[str, Any]]) -> str:
+    """CG 畫廊（docs/38 §9）：``cgs`` 是依劇本順序的 ``{"asset_id", "label"}``。看過才解鎖（``renpy.seen_image``）。"""
+    width, height = THUMB
+    pad = (-len(cgs)) % GALLERY_COLS
+    rows = (len(cgs) + pad) // GALLERY_COLS
+    lines = [
+        "# 由 t2vn.export_renpy 產生；請勿手改（重新匯出會覆蓋）。CG 畫廊，規格見 docs/38 §9。",
+        "",
+        "define vn_gallery_cgs = [",
+        *(f'    ("{c["asset_id"]}", "{escape_text(str(c["label"]))}"),' for c in cgs),
+        "]",
+        "",
+        "init python:",
+        "    # 主選單左下的入口：不改範本的 screens.rpy，改用一直顯示的小 screen（只在主選單畫面出現）",
+        '    if "vn_gallery_entry" not in config.always_shown_screens:',
+        '        config.always_shown_screens.append("vn_gallery_entry")',
+        "",
+        "    def vn_gallery_unlocked():",
+        "        return [c for c, _ in vn_gallery_cgs if renpy.seen_image(c)]",
+        "",
+        "screen vn_gallery_entry():",
+        "    zorder 50",
+        '    if main_menu and renpy.get_screen("main_menu"):',
+        '        $ vn_entry_label = "CG 鑑賞（%d/%d）" % (len(vn_gallery_unlocked()), len(vn_gallery_cgs))',
+        "        textbutton vn_entry_label:",
+        '            style "navigation_button"',
+        '            text_style "navigation_button_text"',
+        "            xpos gui.navigation_xpos",
+        "            yalign 0.95",
+        '            action ShowMenu("vn_gallery")',
+        "",
+        "screen vn_gallery():",
+        "    tag menu",
+        '    use game_menu("CG 鑑賞", scroll="viewport"):',
+        f"        grid {GALLERY_COLS} {rows}:",
+        "            spacing 24",
+        "            for vn_cg, vn_name in vn_gallery_cgs:",
+        "                vbox:",
+        "                    spacing 6",
+        "                    if renpy.seen_image(vn_cg):",
+        "                        button:",
+        "                            padding (0, 0)",
+        "                            background None",
+        '                            hover_background Solid("#ffffff40")',
+        f'                            add Transform(vn_cg, fit="contain", xysize=({width}, {height}))',
+        '                            action Show("vn_cg_view", cg=vn_cg)',
+        "                        text vn_name size 22 xalign 0.5",
+        "                    else:",
+        "                        frame:",
+        '                            background Solid("#2a2a2a")',
+        f"                            xysize ({width}, {height})",
+        '                            text "？？？" align (0.5, 0.5) color "#888888"',
+        '                        text "？？？" size 22 xalign 0.5 color "#888888"',
+        *(["            null"] * pad),
+        "",
+        "screen vn_cg_view(cg):",
+        "    modal True",
+        "    zorder 200",
+        '    add Solid("#000000")',
+        '    add Transform(cg, fit="contain", xysize=(config.screen_width, config.screen_height)) align (0.5, 0.5)',
+        "    button:",
+        "        xfill True",
+        "        yfill True",
+        "        background None",
+        '        action Hide("vn_cg_view")',
+        '    key "game_menu" action Hide("vn_cg_view")',
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def _check_id(value: str, what: str) -> str:
     if not isinstance(value, str) or not ID_RE.match(value):
         raise ExportError(f"{what} {value!r} is not a valid ASCII id ([a-z][a-z0-9_]*)")
@@ -448,6 +524,8 @@ def render_export(
 
     out.files["vn_end.rpy"] = 'label vn_end:\n    scene black\n    with fade\n    centered "{size=+10}完{/size}"\n    return\n'
     out.files["script.rpy"] = f"# 由 t2vn.export_renpy 產生；{escape_text(title)}\nlabel start:\n    jump {chapters[0].chapter_id}\n"
+    if cgs_used:
+        out.files[GALLERY_FILE] = render_gallery(list(cgs_used.values()))
 
     audio_items = []
     for kind, aid in audio_ids:
@@ -458,6 +536,7 @@ def render_export(
         "backgrounds": [{**bg, "present": exists(bg["file"])} for bg in backgrounds.values()],
         "sprites": sprite_items, "audio": audio_items, "voices": out_voices,
         "cgs": [{**cg, "present": exists(cg["file"])} for cg in cgs_used.values()],
+        "gallery": {"file": GALLERY_FILE, "count": len(cgs_used)} if cgs_used else None,
         "font": {"file": font_file, "present": exists(font_file)} if font_file else None,
     }
     return out
@@ -685,6 +764,12 @@ def export_book(
     for stale in sorted(game.glob("vn_ch[0-9][0-9][0-9].rpy")):
         if stale.name not in current:
             rendered.warnings.append(f"{stale.name} is left over from an earlier export (use --clean to remove it)")
+    stale_gallery = game / GALLERY_FILE
+    if GALLERY_FILE not in rendered.files and stale_gallery.is_file():
+        # 這次沒有 CG：舊的畫廊會引用不存在的 image，一定要拿掉（docs/38 §9 G1）
+        _check_target(config, stale_gallery)
+        stale_gallery.unlink()
+        rendered.warnings.append(f"{GALLERY_FILE} removed: no CG in this export")
 
     result = ExportResult(game, written + copied, rendered.warnings, rendered.manifest)
     if placeholders:

@@ -34,6 +34,9 @@ def test_build_testsuite_covers_the_checks():
     assert "advance repeat 50" in text and 'skip until screen "main_menu" timeout' in text and "seen_label" in text and "vn_end" in text
     assert 'label "' not in text   # label 後面接不加引號的名稱（Ren'Py 實測）
     assert 'run Start()' in text and "\t" not in text
+    assert "v6_gallery" not in text
+    gallery = m.build_testsuite(["ch001", "ch001_sc01"], gallery=True)
+    assert "testcase v6_gallery:" in gallery and 'run ShowMenu("vn_gallery")' in gallery and "vn_gallery_unlocked()" in gallery
 
 
 def test_build_testsuite_thins_screenshots():
@@ -71,7 +74,8 @@ def test_parse_test_output():
     text = ("[rpytest] [exc]     - v1_launch\n[rpytest] [exc]     - v1_launch (1.255 s)\n[rpytest] [exc]     - v2_screens\n"
             "renpy.test.types.RenpyTestTimeoutError: Until Statement timed out after 5.0 seconds.\n")
     parsed = m.parse_test_output(text)
-    assert parsed["cases"] == {"launch": True, "screens": False, "input": None, "main_loop_ending": None, "restart": None}
+    assert parsed["cases"] == {"launch": True, "screens": False, "input": None, "main_loop_ending": None, "restart": None,
+                               "gallery": None}
     assert parsed["has_traceback"] is True and parsed["errors"]
 
 
@@ -102,7 +106,7 @@ def test_verify_end_to_end_with_fake_runner(tmp_path):
     run, calls = fake_runner(project)
     out = tmp_path / "out"
     summary = m.verify(Cfg(), sdk_dir(tmp_path), project, out, runner=run)
-    assert summary["cases"] == {k: True for k, _n, _c in m.CHECKS} and summary["screenshots"] == 1
+    assert summary["cases"] == {**{k: True for k, _n, _c in m.CHECKS}, "gallery": "skip"} and summary["screenshots"] == 1
     assert [c[-1] for c in calls] == ["lint", "vn_verify"] and calls[1][-2] == "test"
     report = (out / "report.md").read_text(encoding="utf-8")
     assert "啟動" in report and "重開" in report and "通過" in report

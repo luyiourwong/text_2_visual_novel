@@ -40,7 +40,9 @@ CHECKS = (
     ("input", "輸入", "v3_input"),
     ("main_loop_ending", "主循環與結局", "v4_main_loop_and_ending"),
     ("restart", "重開", "v5_restart"),
+    ("gallery", "CG 畫廊", "v6_gallery"),   # 只有專案有 vn_gallery.rpy 時才跑（docs/38 §9 G7）
 )
+GALLERY_FILE = "vn_gallery.rpy"
 Runner = Callable[[list[str], int], "tuple[int, str]"]
 
 
@@ -56,7 +58,7 @@ def scene_labels(game: Path) -> list[str]:
     return labels
 
 
-def build_testsuite(labels: list[str], max_shots: int = 10) -> str:
+def build_testsuite(labels: list[str], max_shots: int = 10, gallery: bool = False) -> str:
     """產生 Ren'Py 自動測試檔內容。``labels``：:func:`scene_labels` 的結果（至少要有一個場景）。"""
     scenes = [x for x in labels if "_sc" in x]
     if not scenes:
@@ -106,6 +108,24 @@ def build_testsuite(labels: list[str], max_shots: int = 10) -> str:
         f'        screenshot "{SHOT_DIR}/restart_first_scene.png"',
         "",
     ]
+    if gallery:
+        # v4 已經從頭快轉到結局，所有 CG 都看過了：畫廊應該全部解鎖
+        lines += [
+            "    testcase v6_gallery:",
+            *BACK_TO_MENU,
+            "        pause 1.0",
+            f'        screenshot "{SHOT_DIR}/gallery_entry.png"',
+            '        run ShowMenu("vn_gallery")',
+            "        pause 1.0",
+            '        assert eval (renpy.get_screen("vn_gallery") is not None)',
+            "        assert eval (len(vn_gallery_unlocked()) == len(vn_gallery_cgs))",
+            f'        screenshot "{SHOT_DIR}/gallery.png"',
+            '        run Show("vn_cg_view", cg=vn_gallery_cgs[0][0])',
+            "        pause 1.0",
+            f'        screenshot "{SHOT_DIR}/gallery_view.png"',
+            '        run Hide("vn_cg_view")',
+            "",
+        ]
     return "\n".join(lines)
 
 
@@ -193,7 +213,8 @@ def verify(config: Any, sdk: Path, project: Path, out: Path, *, timeout: int = 9
     reach = rpy_reach.check_game(game)  # 在寫入測試檔之前檢查，只看匯出的劇本
 
     shutil.rmtree(project / "tests" / "screenshots" / SHOT_DIR, ignore_errors=True)  # Ren'Py 遇到同名舊圖會拿來比對，必須先清掉
-    test_path.write_text(build_testsuite(labels), encoding="utf-8")
+    has_gallery = (game / GALLERY_FILE).is_file()
+    test_path.write_text(build_testsuite(labels, gallery=has_gallery), encoding="utf-8")
     started = time.time()
     try:
         test_code, test_text = runner(prefix + [str(project), "test", SUITE], timeout)
@@ -202,6 +223,8 @@ def verify(config: Any, sdk: Path, project: Path, out: Path, *, timeout: int = 9
             test_path.unlink()
     (out / "test.txt").write_text(test_text, encoding="utf-8")
     parsed = parse_test_output(test_text)
+    if not has_gallery:
+        parsed["cases"]["gallery"] = "skip"
     shots = collect_shots(project, started, out / "screens")
 
     summary = {"runner_warning": warning, "preflight_errors": len(pre_errors), "preflight_warnings": len(issues) - len(pre_errors),
@@ -216,13 +239,13 @@ def verify(config: Any, sdk: Path, project: Path, out: Path, *, timeout: int = 9
 
 
 def render_report(summary: dict[str, Any], pre_errors: list[Any], extra_sections: list[str] | None = None) -> str:
-    mark = {True: "通過", False: "失敗", None: "未知（看 test.txt）"}
+    mark = {True: "通過", False: "失敗", None: "未知（看 test.txt）", "skip": "不適用（沒有 CG）"}
     lines = ["# Ren'Py 驗收報告", "", f"- 前置檢查（匯出後程式自查）：{summary['preflight_errors']} 錯誤、{summary['preflight_warnings']} 警告",
              f"- Lint：結束碼 {summary['lint_code']}（完整輸出與警告見 lint.txt、下方 Lint 節）",
              f"- 自動測試：結束碼 {summary['test_code']}；{summary['screenshots']} 張截圖（screens/）", ""]
     if summary["runner_warning"]:
         lines += [f"> 注意：{summary['runner_warning']}", ""]
-    lines += ["## 驗收項目（五項）", "", "| 檢查 | 結果 |", "|---|---|"]
+    lines += ["## 驗收項目", "", "| 檢查 | 結果 |", "|---|---|"]
     for key, name, _case in CHECKS:
         lines.append(f"| {name} | {mark[summary['cases'][key]]} |")
     lines += ["", "（「結局」與「主循環」合在同一個測試：從頭走到 `vn_end` 再回到主選單。）", ""]
