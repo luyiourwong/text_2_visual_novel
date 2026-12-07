@@ -19,11 +19,12 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = "0.1"
-KINDS = ("bg", "sprite", "headshot", "bgm", "ambience")
+KINDS = ("bg", "sprite", "headshot", "cg", "bgm", "ambience")
 SPEC = {
     "bg": {"width": 1920, "height": 1080, "format": "png"},
     "sprite": {"width": 800, "height": 1600, "format": "png"},
     "headshot": {"width": 864, "height": 1152, "format": "png"},
+    "cg": {"width": 1920, "height": 1080, "format": "png"},
 }
 TIME_LABELS = {
     "dawn": "清晨",
@@ -43,7 +44,8 @@ KEEP_FIELDS = (
     "notes",
     "deprecated_ids",
 )
-ASSET_KIND_SPEC = {"bg": SPEC["bg"], "sprite": SPEC["sprite"], "headshot": SPEC["headshot"]}
+ASSET_KIND_SPEC = {"bg": SPEC["bg"], "sprite": SPEC["sprite"], "headshot": SPEC["headshot"], "cg": SPEC["cg"]}
+CG_ID_PATTERN = re.compile(r"^cg_[a-z0-9_]{1,59}$")
 FILE_FOLDERS = {"bgm": "bgm", "ambience": "ambience"}
 ASSET_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 BOOK_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,30}$")
@@ -125,6 +127,19 @@ def _character_label(char_id: str, characters: dict[str, Any], lang: str) -> str
     return char_id
 
 
+def _cg_label(cg_id: str, cg_defs: dict[str, Any], lang: str) -> str:
+    """CG 顯示名：``art/cg.json`` 的 names（指定語言 → 第一個語言）→ id。"""
+    entry = cg_defs.get(cg_id)
+    names = _table(entry.get("names")) if isinstance(entry, dict) else {}
+    value = names.get(lang)
+    if isinstance(value, str) and value:
+        return value
+    for candidate in names.values():
+        if isinstance(candidate, str) and candidate:
+            return candidate
+    return cg_id
+
+
 def _add_used(item: dict[str, Any], scene_id: str) -> None:
     """記下這個素材被哪一場用到（去重、保留順序）。"""
     if not scene_id:
@@ -141,14 +156,17 @@ def collect_needs(
     cast_doc: dict[str, Any],
     style: dict[str, Any] | None = None,
     lang: str = DEFAULT_LANG,
+    cg_doc: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """掃過所有場景，回傳需要的素材（依第一次出現的順序）。
 
     每項是 ``{asset_id, kind, names, file, spec?, used_in}``；背景名稱是
     「地點・時段」，立繪名稱是「角色（expr）」。立繪來源是場景的 ``cast``（expr 缺
     就是 neutral）與帶 ``expr`` 的 dialogue 行（speaker 不是 player）。BGM／環境音
-    各一項、沒有 ``spec``。
+    各一項、沒有 ``spec``。CG 來自 narration／dialogue 行的 ``cg``（docs/38 §2.4），名稱取 ``cg_doc``
+    （``art/cg.json``）的 ``names``，沒有定義就用 id。
     """
+    cg_defs = _table(_table(cg_doc).get("cgs"))
     style_table = _table(style)
     characters = _table(_table(cast_doc).get("characters"))
     needs: dict[str, dict[str, Any]] = {}
@@ -216,6 +234,11 @@ def collect_needs(
                 add_sprite(char_id, str(expr))
 
             for line in scene.get("lines") or []:
+                if isinstance(line, dict) and line.get("type") in ("narration", "dialogue"):
+                    cg_id = line.get("cg")
+                    if isinstance(cg_id, str) and CG_ID_PATTERN.match(cg_id):
+                        item = touch(cg_id, "cg", f"assets/cg/{cg_id}.png", _cg_label(cg_id, cg_defs, lang))
+                        _add_used(item, current_scene_id[0])
                 if not isinstance(line, dict) or line.get("type") != "dialogue":
                     continue
                 expr = line.get("expr")

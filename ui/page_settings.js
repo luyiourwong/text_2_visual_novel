@@ -108,7 +108,7 @@ FE.PAGES.settings = async (ctx) => {
         [["", "（不另外指定：跟著這本書／預設）"]].concat(names.map((n) => [n, profLabel(n)]))
           .map(([value, text]) => h("option", { value, selected: (form.comfyui.asset_profiles[kind] || "") === value }, text))));
     const assetProfiles = names.length
-      ? h("div", {}, kindSelect("sprite", "立繪"), kindSelect("headshot", "頭像"), kindSelect("bg", "背景"))
+      ? h("div", {}, kindSelect("sprite", "立繪"), kindSelect("headshot", "頭像"), kindSelect("bg", "背景"), kindSelect("cg", "CG"))
       : h("span", { class: "small muted" }, "先新增一個 profile");
     const spec = form.comfyui.profiles[comfyEdit] || null;
     if (spec && spec.default_preset && !(spec.presets || {})[spec.default_preset]) spec.default_preset = "";   // 指向已被改名的 preset：清掉，存檔才不會又寫回去

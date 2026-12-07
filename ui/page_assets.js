@@ -20,7 +20,8 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
   if (!["list", "look", "style"].includes(tab)) tab = "look";
   const base = `/api/books/${bookId}/art`;
   const STATUS = { planned: ["待出圖", ""], generated: ["已出圖，待挑選", "info"], selected: ["已挑選", "info"], processed: ["已處理", "ok"], final: ["定稿", "ok"] };
-  const KIND = { bg: "背景", sprite: "立繪", headshot: "頭像" };
+  const KIND = { bg: "背景", sprite: "立繪", headshot: "頭像", cg: "CG" };
+  const FLAT = (kind) => kind === "bg" || kind === "cg";   // 16:9 全畫面圖（背景、CG）
   const body = h("div");
   const tabs = h("div", { class: "tabs" });
 
@@ -166,14 +167,14 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
         deleteButton) : "";
       return h("div", { class: "card" },
         h("div", { class: "row" }, h("strong", {}, Object.values(asset.names || {})[0] || asset.asset_id), h("code", { class: "small" }, asset.asset_id), badge(KIND[asset.kind] || asset.kind), badge(label, kind),
-          h("span", { class: "muted small" }, asset.kind !== "bg" && !(asset.used_in || []).length ? "角色固定項目" : `${(asset.used_in || []).length} 個場景用到`), h("span", { class: "grow" }),
+          h("span", { class: "muted small" }, !FLAT(asset.kind) && !(asset.used_in || []).length ? "角色固定項目" : `${(asset.used_in || []).length} 個場景用到`), h("span", { class: "grow" }),
           h("button", { class: "sm", onclick: () => startJob({ only: [asset.asset_id], regenerate: asset.candidates.length > 0 }) }, asset.candidates.length ? "再出一批" : "出圖"),
           asset.status === "processed" ? h("button", { class: "ghost sm", onclick: () => setStatus(asset, "final") }, "標為定稿") : "",
           asset.status === "final" ? h("button", { class: "ghost sm", onclick: () => setStatus(asset, "processed") }, "取消定稿") : ""),
-        done ? h("div", { style: "margin:8px 0;max-width:" + (asset.kind === "bg" ? "480px" : "200px") }, h("img", { src: imgUrl(asset.file) + `&t=${Date.now()}`, style: "width:100%;border-radius:6px;background:repeating-conic-gradient(#ccc 0 25%,#eee 0 50%) 50%/16px 16px" })) : "",
+        done ? h("div", { style: "margin:8px 0;max-width:" + (FLAT(asset.kind) ? "480px" : "200px") }, h("img", { src: imgUrl(asset.file) + `&t=${Date.now()}`, style: "width:100%;border-radius:6px;background:repeating-conic-gradient(#ccc 0 25%,#eee 0 50%) 50%/16px 16px" })) : "",
         asset.prompt_en ? h("details", { class: "small" }, h("summary", { class: "muted" }, "提示詞"), h("pre", { class: "log" }, asset.prompt_en + (asset.negative_prompt ? "\n\n負面：" + asset.negative_prompt : ""))) : "",
         toolbar,
-        cands.length ? h("div", { style: "display:grid;grid-template-columns:repeat(auto-fill,minmax(" + (asset.kind === "bg" ? "220px" : "130px") + ",1fr));gap:10px;margin-top:8px" }, cands) : "");
+        cands.length ? h("div", { style: "display:grid;grid-template-columns:repeat(auto-fill,minmax(" + (FLAT(asset.kind) ? "220px" : "130px") + ",1fr));gap:10px;margin-top:8px" }, cands) : "");
     }
     const SEL_KEY = `assets_sel_${bookId}`;
     let selectedId = FE.store.get(SEL_KEY, "") || "";
@@ -267,7 +268,7 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
           h("button", { class: "sm", disabled: !processedCount, title: "把所有「已處理」的素材一次標為定稿", onclick: bulkFinalize }, `一括定稿（${processedCount}）`),
           h("button", { class: "ghost sm", disabled: !finalCount, title: "把所有「已定稿」的素材退回「已處理」", onclick: bulkUnfinalize }, `全部退回定稿前（${finalCount}）`)),
         h("div", { class: "small muted", style: "margin-top:6px" }, "出圖前建議先到「外觀」分頁確認地點與角色的描述，否則圖會很泛。出圖可隨時按停止，下次會接著做。需要先開著 ComfyUI。"),
-        h("div", { class: "row", style: "margin-top:8px" }, "篩選：", select([["", "全部種類"], ["bg", "背景"], ["sprite", "立繪"], ["headshot", "頭像"]], "", (v) => { kindFilter = v; draw(); }),
+        h("div", { class: "row", style: "margin-top:8px" }, "篩選：", select([["", "全部種類"], ["bg", "背景"], ["sprite", "立繪"], ["headshot", "頭像"], ["cg", "CG"]], "", (v) => { kindFilter = v; draw(); }),
           select([["", "全部狀態"], ...Object.entries(STATUS).map(([k, v]) => [k, v[0]])], "", (v) => { statusFilter = v; draw(); }))),
       progress, list);
     draw();
@@ -399,7 +400,7 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
           + "　preset " + (info.preset ? info.preset + " " + (info.preset_steps || "?") + " 步" : "（workflow 內建）")
           + (info.message ? "　⚠ " + info.message : "")));
     // 設定頁「依素材類型」另外指定的組（蓋過上面這本書的選擇）
-    const KIND_NAMES = { bg: "背景", headshot: "頭像", sprite: "立繪" };
+    const KIND_NAMES = { bg: "背景", headshot: "頭像", sprite: "立繪", cg: "CG" };
     const byKind = s.resolved_by_kind || {};
     const kindLines = Object.keys(byKind).map((k) => {
       const r = byKind[k] || {};

@@ -50,6 +50,8 @@ DEFAULT_ART = {
     # 比例決定構圖：立繪要窄長（約 9:21）模型才會畫全身；頭像 3:4；背景 16:9。尺寸為 16 的倍數、約 1 MP。
     "sprite": {"width": 672, "height": 1568, "extra": ""},
     "headshot": {"width": 864, "height": 1152, "extra": ""},
+    # CG（docs/38 §2.5）：出圖同背景 16:9；max_per_chapter 給 CG 建議任務用。
+    "cg": {"width": 1280, "height": 720, "extra": "", "max_per_chapter": 2},
     "locations": {},
     "characters": {},
 }
@@ -59,6 +61,10 @@ SPRITE_NEGATIVE = (
     "sitting, crouching, kneeling, leaning, lying, squatting, chair, stool"
 )
 HEADSHOT_NEGATIVE = "multiple views, text, scenery, complex background, full body"
+CG_NEGATIVE = "text, speech bubble, multiple views, comic, panels"
+# 人數標籤（docs/38 §3.1）：多人 CG 沒有這類標籤時提醒
+COUNT_TAG_PATTERN = re.compile(r"^(\d+\+?(girl|boy|other)s?|multiple (girls|boys|others)|no humans)$")
+CG_FILE_PATTERN = re.compile(r"^assets/cg/(cg_[a-z0-9_]{1,59})\.png$")
 
 SPLIT_PATTERN = re.compile(r"[,\n]")
 WHITESPACE_PATTERN = re.compile(r"\s+")
@@ -132,7 +138,7 @@ def merge_art(art: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(art, dict):
         return merged
     for key, value in art.items():
-        if key in ("bg", "sprite", "headshot") and isinstance(value, dict):
+        if key in ("bg", "sprite", "headshot", "cg") and isinstance(value, dict):
             section = merged.get(key)
             if not isinstance(section, dict):
                 section = {}
@@ -325,6 +331,63 @@ def headshot_prompt(
     }
 
 
+def cg_prompt(cg_id: str, cg_def: dict[str, Any] | None, art: dict[str, Any] | None = None) -> dict[str, Any]:
+    """CG 提示詞（docs/38 §3.1），回傳格式同 :func:`bg_prompt`。
+
+    標籤行：quality、safety、artist、``cg_def["tags"]``、各角色 tags（``chars`` 的順序）、地點 tags（有填
+    ``location_id`` 時；沒設定就用 id 的底線換空白並提醒）、時段 tags（有填 ``time_of_day`` 時）、
+    ``art["extra"]``、``art["cg"]["extra"]``；接著換行放 ``desc_en`` 句子。
+    沒有定義或沒有 ``desc_en`` → ``ValueError``；不認得的時段 → ``ValueError``。
+    """
+    if not isinstance(cg_def, dict):
+        raise ValueError(f"沒有 CG 設定：{cg_id}（請在 art/cg.json 補上這張 CG 的定義）")
+    desc = cg_def.get("desc_en")
+    if not isinstance(desc, str) or not desc.strip():
+        raise ValueError(f"CG 設定少了畫面描述（desc_en）：{cg_id}")
+    time_of_day = cg_def.get("time_of_day")
+    if time_of_day and time_of_day not in TIME_TAGS:
+        raise ValueError(f"不認得的 time_of_day：{time_of_day!r}（可用：{', '.join(sorted(TIME_TAGS))}）")
+
+    merged = merge_art(art)
+    characters = _section(merged, "characters")
+    warnings: list[str] = []
+    extra_tags = cg_def.get("tags") if isinstance(cg_def.get("tags"), str) else ""
+    chars = [c for c in cg_def.get("chars") or [] if isinstance(c, str) and c]
+    parts: list[Any] = [merged.get("quality"), merged.get("safety"), _artist_tags(merged.get("artist")), extra_tags]
+    for char_id in chars:
+        entry = characters.get(char_id)
+        tags = entry.get("tags") if isinstance(entry, dict) else None
+        if isinstance(tags, str) and tags.strip():
+            parts.append(tags)
+        else:
+            warnings.append(f"沒有角色設定：{char_id}（提示詞少了這個角色的外觀標籤）")
+    if len(chars) >= 2:
+        tokens = [t.strip().lower() for t in SPLIT_PATTERN.split(extra_tags or "")]
+        if not any(COUNT_TAG_PATTERN.match(t) for t in tokens if t):
+            warnings.append(f"{len(chars)} 個角色同框，但 tags 沒有人數標籤（例如 1girl, 1boy／2girls）；人數容易畫錯")
+    location_id = cg_def.get("location_id")
+    if isinstance(location_id, str) and location_id:
+        entry = _section(merged, "locations").get(location_id)
+        tags = entry.get("tags") if isinstance(entry, dict) else None
+        if isinstance(tags, str) and tags.strip():
+            parts.append(tags)
+        else:
+            parts.append(location_id.replace("_", " "))
+            if not isinstance(entry, dict):
+                warnings.append(f"沒有地點設定：{location_id}（提示詞少了地點標籤）")
+    if time_of_day:
+        parts.append(TIME_TAGS[time_of_day])
+    section = _section(merged, "cg")
+    parts += [merged.get("extra"), section.get("extra")]
+    return {
+        "positive": normalize_tags(_join_tags(*parts)) + ".\n" + _sentence(desc),
+        "negative": normalize_tags(_join_tags(merged.get("negative"), CG_NEGATIVE)),
+        "width": section.get("width"),
+        "height": section.get("height"),
+        "warnings": warnings,
+    }
+
+
 # ------------------------------------------------------------------ manifest 對照
 
 
@@ -390,10 +453,12 @@ def prompt_for_asset(
     backgrounds: dict[str, tuple[str, str]],
     art: dict[str, Any] | None = None,
     transparent: bool = False,
+    cgs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """依 manifest 的一個項目選 :func:`bg_prompt`、:func:`sprite_prompt` 或 :func:`headshot_prompt`。
+    """依 manifest 的一個項目選 :func:`bg_prompt`、:func:`sprite_prompt`、:func:`headshot_prompt` 或 :func:`cg_prompt`。
 
-    ``kind`` 不是 bg／sprite／headshot → ``ValueError``；背景不在 ``backgrounds`` → ``ValueError``。
+    ``kind`` 不是 bg／sprite／headshot／cg → ``ValueError``；背景不在 ``backgrounds`` → ``ValueError``；
+    CG 不在 ``cgs``（``art/cg.json`` 的 ``cgs`` 表）→ ``ValueError``。
     ``transparent`` 只影響立繪的底色（見 :func:`sprite_prompt`）。
     """
     if not isinstance(asset, dict):
@@ -411,6 +476,11 @@ def prompt_for_asset(
     if kind == "headshot":
         char_id, expr = split_headshot_file(asset.get("file"))
         return headshot_prompt(char_id, expr, art)
+    if kind == "cg":
+        asset_id = asset.get("asset_id")
+        if not isinstance(asset_id, str) or not CG_FILE_PATTERN.match(str(asset.get("file") or "")):
+            raise ValueError(f"CG 路徑格式不對：{asset.get('file')!r}")
+        return cg_prompt(asset_id, (cgs or {}).get(asset_id), art)
     raise ValueError(f"不支援的 kind：{kind!r}")
 
 

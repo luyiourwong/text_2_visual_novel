@@ -81,7 +81,7 @@ def test_config_parses_asset_profiles_and_transparent(tmp_path):
     assert config.comfy_profiles["opaque"]["transparent"] is False   # 沒寫＝false
 
 
-@pytest.mark.parametrize("bad", [{"cg": "clear"}, {"sprite": "nope"}, ["sprite"], {"sprite": 3}])
+@pytest.mark.parametrize("bad", [{"cover": "clear"}, {"sprite": "nope"}, ["sprite"], {"sprite": 3}])
 def test_config_rejects_bad_asset_profiles(tmp_path, bad):
     with pytest.raises(ConfigError):
         parse_config(_raw(tmp_path, asset_profiles=bad))

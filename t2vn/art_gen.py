@@ -14,7 +14,7 @@ from typing import Any, Callable, Protocol
 
 from PIL import Image
 
-from . import art_prompts, asset_manifest, character_assets, sprite_consistency
+from . import art_prompts, asset_manifest, cg_defs, character_assets, sprite_consistency
 from .asset_manifest import build_manifest, collect_needs
 from .errors import JobStopped, T2vnError
 from .sprite_cutout import cutout
@@ -36,7 +36,8 @@ def workflow_for(kind: str) -> Path:
     return WORKFLOWS[key]
 CANDIDATES_DIR = "_candidates"
 DEFAULT_CANDIDATES = 4
-GEN_KINDS = ("bg", "sprite", "headshot")
+GEN_KINDS = ("bg", "sprite", "headshot", "cg")
+FLAT_KINDS = ("bg", "cg")   # 挑圖時裁 16:9 → 1920×1080 RGB（CG 同背景，docs/38 §3.2）
 BG_SIZE = (1920, 1080)
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 
@@ -200,7 +201,7 @@ def refresh_manifest(config: Any, work: Path, book_id: str, lang: str = "zh-TW")
     if not docs and not has_chars and not card_exprs:
         raise ArtGenError("no scenes/ or gold/ chapter files found")
     style = _read_json(work / "prototype" / "style.json", None)
-    needs = collect_needs(docs, cast, style, lang) if docs else []
+    needs = collect_needs(docs, cast, style, lang, cg_doc=cg_defs.load_cg(work, book_id)) if docs else []
     needs += character_assets.character_needs(cast, lang, {n["asset_id"] for n in needs}, card_exprs)
     needs += asset_manifest.title_needs(lang, {n["asset_id"] for n in needs})
     manifest = build_manifest(book_id, needs, load_manifest(work))
@@ -476,6 +477,7 @@ def generate(config: Any, work: Path, backend: ComfyBackend, *, candidates: int 
         profile_for(asset["kind"])
     backgrounds = art_prompts.bg_index(load_scene_docs(work))
     backgrounds.setdefault(asset_manifest.TITLE_BG_ID, (asset_manifest.TITLE_LOCATION_ID, asset_manifest.TITLE_TIME_OF_DAY))
+    cgs = cg_defs.definitions(work) if any(a["kind"] == "cg" for a in todo) else {}
     for index, asset in enumerate(todo, 1):
         asset_id = asset["asset_id"]
         if should_stop():
@@ -484,7 +486,7 @@ def generate(config: Any, work: Path, backend: ComfyBackend, *, candidates: int 
         profile = profile_for(asset["kind"])
         model_name = profile["unet"]
         try:
-            prompt = art_prompts.prompt_for_asset(asset, backgrounds, art, transparent=bool(profile.get("transparent")))
+            prompt = art_prompts.prompt_for_asset(asset, backgrounds, art, transparent=bool(profile.get("transparent")), cgs=cgs)
         except ValueError as exc:
             report.failed[asset_id] = str(exc)
             continue
@@ -586,7 +588,7 @@ def _align_character(config: Any, work: Path, manifest: dict[str, Any], picked: 
 
 
 def select_candidate(config: Any, work: Path, asset_id: str, name: str, tolerance: int = 40) -> dict[str, Any]:
-    """把候選圖 ``name``（檔名，如 ``123.png``）處理成遊戲用的圖：背景裁成 16:9 並縮到 1920×1080；立繪去背放進 800×1600。
+    """把候選圖 ``name``（檔名，如 ``123.png``）處理成遊戲用的圖：背景與 CG 裁成 16:9 並縮到 1920×1080；立繪去背放進 800×1600。
     寫到 manifest 該項的 ``file``，狀態改成 ``processed``，``seed`` 記下這張的種子。回傳更新後的 manifest 項目。"""
     manifest = load_manifest(work)
     if manifest is None:
@@ -605,7 +607,7 @@ def select_candidate(config: Any, work: Path, asset_id: str, name: str, toleranc
     # 候選圖本身有透明像素（transparent profile 的輸出）就保留 alpha；看的是圖，不是設定（docs/31 §4.2）
     has_alpha = rgba.getchannel("A").getextrema()[0] < 255
     image = rgba.convert("RGB")
-    if asset["kind"] == "bg":
+    if asset["kind"] in FLAT_KINDS:
         result = _crop_16_9(image).resize(BG_SIZE, Image.LANCZOS)
     elif asset["kind"] == "headshot":
         result = rgba if has_alpha else image  # 頭像不去背、不縮放，原圖直接當成品
@@ -680,7 +682,7 @@ def main(argv: list[str] | None = None) -> int:
             manifest = load_manifest(work)
             if manifest is None:
                 raise ArtGenError("manifest.json not found; run refresh first")
-            for kind in ("bg", "sprite", "bgm", "ambience"):
+            for kind in ("bg", "sprite", "headshot", "cg", "bgm", "ambience"):
                 counts: dict[str, int] = {}
                 for a in manifest["assets"]:
                     if a["kind"] == kind:

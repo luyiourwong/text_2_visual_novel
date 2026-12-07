@@ -62,7 +62,7 @@ class Config:
     # 出圖 profile 的正本（一份同時給 VN 與漫畫用）：profile 名稱 → {kind, workflow, models, negative, presets}
     comfy_profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
     comfy_default_profile: str = ""
-    # 依素材類型指定 profile（只給 VN 用）：bg／headshot／sprite → profile 名稱；沒寫的類型照舊（docs/31 §4.2）
+    # 依素材類型指定 profile（只給 VN 用）：bg／headshot／sprite／cg → profile 名稱；沒寫的類型照舊（docs/31 §4.2）
     comfy_asset_profiles: dict[str, str] = field(default_factory=dict)
     works_dir_override: Path | None = None  # 作品（匯入、標註、原型）的存放位置；沒設就是 <project_root>/works
     server_port: int = 7866
@@ -269,7 +269,7 @@ def _parse_comfy_profiles(value: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
-ASSET_PROFILE_KINDS = ("bg", "headshot", "sprite")
+ASSET_PROFILE_KINDS = ("bg", "headshot", "sprite", "cg")
 
 
 def _parse_asset_profiles(value: Any, profiles: dict[str, dict[str, Any]]) -> dict[str, str]:

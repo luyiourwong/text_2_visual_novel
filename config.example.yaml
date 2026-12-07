@@ -35,7 +35,7 @@ llm:
 comfyui:
   base_url: http://127.0.0.1:8188
   # default_profile: anima                  # 出圖 profile 在網頁「設定 → ComfyUI（出圖）」編輯（docs/31 §4.1）
-  # asset_profiles:                         # 選填：依素材類型（bg／headshot／sprite）改用別組（docs/31 §4.2）
+  # asset_profiles:                         # 選填：依素材類型（bg／headshot／sprite／cg）改用別組（docs/31 §4.2）
   #   sprite: anima_transparent             # 例：立繪用 transparent: true 的 profile（workflow 自己去背）
 
 # features:

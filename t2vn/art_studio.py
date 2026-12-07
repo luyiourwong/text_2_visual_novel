@@ -63,8 +63,8 @@ def character_of(asset: dict[str, Any]) -> tuple[str, int] | None:
 
 
 def order_images(images: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """背景在前；之後每個角色的頭像與立繪排在一起（角色依第一次出現的順序）。"""
-    others = [a for a in images if character_of(a) is None]
+    """背景在前、CG 其次；之後每個角色的頭像與立繪排在一起（角色依第一次出現的順序）。"""
+    others = sorted((a for a in images if character_of(a) is None), key=lambda a: a.get("kind") == "cg")
     first: dict[str, int] = {}
     for index, asset in enumerate(images):
         found = character_of(asset)
@@ -78,7 +78,7 @@ def order_images(images: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def list_assets(work: Path) -> dict[str, Any]:
-    """manifest 的圖片素材（bg／sprite）加上候選圖；音訊素材另列在 ``audio``。"""
+    """manifest 的圖片素材（bg／sprite／headshot／cg）加上候選圖；音訊素材另列在 ``audio``。"""
     manifest = art_gen.load_manifest(work)
     if manifest is None:
         return {"ready": False, "assets": [], "audio": [], "counts": {}}
