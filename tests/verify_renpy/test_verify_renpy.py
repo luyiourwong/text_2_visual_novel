@@ -45,6 +45,16 @@ def test_build_testsuite_thins_screenshots():
     assert text.count('screenshot "verify/progress_') == 10 and "run MainMenu(confirm=False)" in text
 
 
+def test_back_to_menu_only_calls_main_menu_in_game():
+    # 短篇在 v2 就走到結局回主選單；那時再 run MainMenu 會卡到測試逾時（Ren'Py 8.6.2 實測）
+    text = m.build_testsuite(["ch001", "ch001_sc01"], gallery=True)
+    guard = ("        if eval (not main_menu):\n"
+             "            run MainMenu(confirm=False)\n"
+             '        pause until screen "main_menu" timeout 30.0\n')
+    assert text.count(guard) == 3   # v3、v4、v6
+    assert text.count("run MainMenu(confirm=False)") == 3
+
+
 def test_build_testsuite_needs_scenes():
     with pytest.raises(m.VerifyError):
         m.build_testsuite(["ch001"])

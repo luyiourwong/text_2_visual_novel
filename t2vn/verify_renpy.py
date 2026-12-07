@@ -31,7 +31,10 @@ SHOT_DIR = "verify"
 LABEL_RE = re.compile(r"^label\s+(ch[0-9]{3}(?:_sc[0-9]+)?)\s*:", re.M)
 UNTIL_TIMEOUT = 300.0
 ADVANCE_CHUNK = 50
-BACK_TO_MENU = ["        run MainMenu(confirm=False)", '        pause until screen "main_menu" timeout 30.0']
+# 已在主選單時 MainMenu 會卡住（短篇在 v2 就走到結局回主選單；8.6.2 實測），所以只在遊戲中才呼叫
+BACK_TO_MENU = ["        if eval (not main_menu):",
+                "            run MainMenu(confirm=False)",
+                '        pause until screen "main_menu" timeout 30.0']
 SKIP_ALL = 'run Preference("skip", "all messages")'  # 驗收要連沒看過的對白也快轉
 SKIP_STOP = 'run SetField(config, "skipping", None)'  # 到點後停止快轉，才能拍畫面
 CHECKS = (
