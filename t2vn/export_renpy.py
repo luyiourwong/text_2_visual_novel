@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import sprite_fallback, voice_lines
+from . import cg_defs, sprite_fallback, voice_lines
 from .errors import T2vnError, WriteProtectedError
 
 SCHEMA_VERSION = "0.1"
@@ -75,8 +75,22 @@ DIRECTION_LINES = {
 }
 
 
+BLACK = "\0black"   # fade_out 之後的畫面（不是合法 id，不會和 CG 撞名）
+CG_ID_RE = re.compile(r"^cg_[a-z0-9_]{1,59}$")
+
+
 class ExportError(T2vnError):
     """匯出前就能確定的問題（缺檔、不支援的語句、名稱不合法）。"""
+
+
+def _cg_of(line: dict[str, Any], sid: str) -> str | None:
+    """這一行要顯示的 CG（docs/38 §2.1）；沒有＝背景＋立繪。id 不合法直接報錯（會變成 Ren'Py 的 image 名稱）。"""
+    value = line.get("cg") if line.get("type") in ("narration", "dialogue") else None
+    if value is None:
+        return None
+    if not isinstance(value, str) or not CG_ID_RE.match(value):
+        raise ExportError(f"{sid}: cg {value!r} is not a valid CG id (cg_[a-z0-9_]+)")
+    return value
 
 
 # ------------------------------------------------------------------ 小工具
@@ -142,10 +156,12 @@ def render_export(
     font_file: str | None = None,
     captions: bool = True,
     voice_file: Callable[[str], str | None] | None = None,
+    cg_names: dict[str, str] | None = None,
 ) -> Rendered:
     """產生所有 .rpy 檔的內容與 ``vn_export.json``。
 
-    ``exists(rel)``：相對 game/ 的檔案是否存在（背景、立繪用）；
+    ``cg_names``：CG id → 顯示名稱（``art/cg.json``；沒有就用 id），只用在 ``vn_export.json``。
+    ``exists(rel)``：相對 game/ 的檔案是否存在（背景、立繪、CG 用）；
     ``audio_file(kind, asset_id)``：回傳相對 game/ 的音檔路徑（kind 為 bgm／ambience），沒有檔回傳 None；
     ``voice_file(line_id)``：回傳該句的語音路徑（相對 game/），沒有配音回傳 None。
     """
@@ -170,6 +186,11 @@ def render_export(
     slot_names_used: set[str] = set()
     audio_ids: dict[tuple[str, str], None] = {}
     out_voices: list[dict[str, Any]] = []
+    cgs_used: dict[str, dict[str, Any]] = {}
+
+    def use_cg(cg_id: str) -> None:
+        cgs_used.setdefault(cg_id, {"asset_id": cg_id, "file": f"images/cg/{cg_id}.png",
+                                    "label": str((cg_names or {}).get(cg_id) or cg_id)})
 
     playing: dict[str, str | None] = {"bgm": None, "ambience": None}
     labels_seen: set[str] = set()
@@ -199,8 +220,15 @@ def render_export(
                                            "time_of_day": time_id,
                                            "label": str((locations.get(loc_id) or {}).get("label") or loc_id)})
             # D8：weather 在 v1 不演出
+            # CG（docs/38 §4.2）：view＝目前畫面。None＝背景＋立繪、cg_id＝那張 CG、BLACK＝fade_out 之後
+            first_cg = next((_cg_of(line, sid) for line in scene["lines"] if line["type"] in ("narration", "dialogue")), None)
+            view: str | None = first_cg
             emit(f"label {sid}:")
-            emit(f"    scene {bg_id}")
+            if first_cg:
+                use_cg(first_cg)
+                emit(f"    scene {first_cg}")  # 場的第一句就是 CG：不先顯示背景與立繪
+            else:
+                emit(f"    scene {bg_id}")
             emit("    with dissolve")
             if captions:
                 place = str((locations.get(loc_id) or {}).get("label") or loc_id)
@@ -216,7 +244,8 @@ def render_export(
                 expr = member.get("expr") or "neutral"
                 shown[cid] = (expr, pos)
                 sprites.setdefault((cid, expr), None)
-                emit(f"    show {cid} {expr} at {pos}")
+                if view is None:
+                    emit(f"    show {cid} {expr} at {pos}")
                 if cid not in characters:
                     warn(f"{sid}: cast member {cid} is not in cast.json")
 
@@ -239,7 +268,17 @@ def render_export(
                         emit(f"    stop {channel} fadeout 1.0")
                     playing[kind] = target
 
+            def show_view(target: str | None, people: dict[str, tuple[str, str]]) -> None:
+                """畫出 target 畫面（不含轉場）：CG 只要一張圖；背景要把在場立繪以最新表情叫回來。"""
+                if target:
+                    emit(f"    scene {target}")
+                    return
+                emit(f"    scene {bg_id}")
+                for cid, (expr, pos) in people.items():
+                    emit(f"    show {cid} {expr} at {pos}")
+
             blacked_state: dict[str, tuple[str, str]] | None = None
+            blacked_view: str | None = None
             for line_index, line in enumerate(scene["lines"], 1):
                 kind = line["type"]
                 if kind == "choice":
@@ -249,18 +288,25 @@ def render_export(
                     if effect in DIRECTION_LINES:
                         lines.extend(f"    {s}" for s in DIRECTION_LINES[effect])
                     elif effect == "fade_out":
-                        blacked_state = dict(shown)
+                        if view != BLACK:
+                            blacked_state, blacked_view = dict(shown), view
                         shown = {}
+                        view = BLACK
                         emit("    scene black")
                         emit("    with fade")
                     elif effect == "fade_in":
                         if blacked_state is not None:
-                            emit(f"    scene {bg_id}")
-                            for cid, (expr, pos) in blacked_state.items():
-                                emit(f"    show {cid} {expr} at {pos}")
-                            shown, blacked_state = dict(blacked_state), None
+                            show_view(blacked_view, blacked_state)
+                            shown, view, blacked_state = dict(blacked_state), blacked_view, None
                         emit("    with fade")
                     continue
+                want = _cg_of(line, sid)
+                if view != BLACK and want != view:
+                    if want:
+                        use_cg(want)
+                    show_view(want, shown)   # 進入／換／離開 CG
+                    emit("    with dissolve")
+                    view = want
                 text = escape_text(line["text"])
                 if "%" in text:
                     warn(f"{sid} p{line['source_para']}: text contains '%'")
@@ -273,7 +319,8 @@ def render_export(
                 if speaker != PLAYER_ID and speaker in shown:
                     expr = line.get("expr")
                     if expr and expr != shown[speaker][0]:
-                        emit(f"    show {speaker} {expr}")
+                        if view is None:   # CG 期間只記下新表情，離開 CG 時才用
+                            emit(f"    show {speaker} {expr}")
                         sprites.setdefault((speaker, expr), None)
                         shown[speaker] = (expr, shown[speaker][1])
                 if voice_file is not None:
@@ -325,6 +372,8 @@ def render_export(
     image_lines = ["# 由 t2vn.export_renpy 產生；請勿手改。"]
     for bg in backgrounds.values():
         image_lines.append(f'image {bg["asset_id"]} = "{bg["file"]}"')
+    for cg in cgs_used.values():
+        image_lines.append(f'image {cg["asset_id"]} = "{cg["file"]}"')
     sprite_items = []
     for item in image_plan:
         cid, expr = str(item["char_id"]), str(item["expr"])
@@ -408,6 +457,7 @@ def render_export(
         "schema_version": SCHEMA_VERSION, "book_id": book_id, "title": title, "chapters": chapter_ids,
         "backgrounds": [{**bg, "present": exists(bg["file"])} for bg in backgrounds.values()],
         "sprites": sprite_items, "audio": audio_items, "voices": out_voices,
+        "cgs": [{**cg, "present": exists(cg["file"])} for cg in cgs_used.values()],
         "font": {"file": font_file, "present": exists(font_file)} if font_file else None,
     }
     return out
@@ -501,6 +551,10 @@ def export_book(
     title = str((book_doc.get("display_name") or {}).get(book.lang) or next(iter((book_doc.get("display_name") or {"": book_id}).values())))
     style_path = work / "prototype" / "style.json"
     style = _read_json(style_path) if style_path.is_file() else None
+    try:   # CG 的顯示名稱只進 vn_export.json；cg.json 壞掉不擋匯出（出圖那邊會報）
+        cg_names = {cid: cg_defs.display_name(cid, entry, book.lang) for cid, entry in cg_defs.definitions(work).items()}
+    except cg_defs.CgError:
+        cg_names = {}
 
     chapters: list[ChapterInput] = []
     for number in sorted(set(chapter_numbers)):
@@ -540,6 +594,9 @@ def export_book(
                 for line in scene.get("lines", []):
                     if line.get("type") == "dialogue" and line.get("expr") and line.get("speaker") != PLAYER_ID:
                         pairs.append((line["speaker"], line["expr"]))
+                    cg_id = _cg_of(line, str(scene.get("scene_id") or ""))
+                    if cg_id:
+                        rels.append(f"images/cg/{cg_id}.png")
         sprites_have, heads_have = sprite_fallback.scan_available(assets)
         rels += sprite_fallback.needed_files(sprite_fallback.plan_images(pairs, sprites_have, heads_have))
         rels.append(f"images/bg/{TITLE_BG_ID}.png")  # 標題背景：有就帶，沒有就用 Ren'Py 預設
@@ -606,15 +663,16 @@ def export_book(
     rendered = render_export(
         book_id=book_id, title=title, lang=lang, chapters=chapters, cast_doc=cast_doc, style=style,
         exists=lambda rel: (game / rel).is_file(), audio_file=audio_file, font_file=font_rel, captions=captions,
-        voice_file=(lambda line_id: voice_lookup.get(line_id)) if voice else None)
+        voice_file=(lambda line_id: voice_lookup.get(line_id)) if voice else None, cg_names=cg_names)
 
     # 每個 scene 都會 emit「scene <bg>」，而 vn_images.rpy 的 image 一律指向 images/bg/<id>.png；
-    # 缺檔不會在匯出時出錯，只會在 Ren'Py 跑到那一景時說找不到 image（成品已經壞了）。
-    missing_bg = [item["asset_id"] for item in rendered.manifest["backgrounds"] if not item["present"]]
-    if missing_bg and not placeholders:
-        shown = ", ".join(missing_bg[:10]) + (f" (+{len(missing_bg) - 10} more)" if len(missing_bg) > 10 else "")
-        raise ExportError(
-            f"missing background image(s) under assets/bg/: {shown}; add the files or re-run with --placeholders")
+    # 缺檔不會在匯出時出錯，只會在 Ren'Py 跑到那一景時說找不到 image（成品已經壞了）。CG 同理（docs/38 C9）。
+    for key, folder, what in (("backgrounds", "bg", "background"), ("cgs", "cg", "CG")):
+        missing = [item["asset_id"] for item in rendered.manifest[key] if not item["present"]]
+        if missing and not placeholders:
+            shown = ", ".join(missing[:10]) + (f" (+{len(missing) - 10} more)" if len(missing) > 10 else "")
+            raise ExportError(
+                f"missing {what} image(s) under assets/{folder}/: {shown}; add the files or re-run with --placeholders")
 
     written: list[str] = []
     for name, text in rendered.files.items():
@@ -632,7 +690,7 @@ def export_book(
     if placeholders:
         from .placeholders import make_placeholders
 
-        for item in rendered.manifest["backgrounds"] + rendered.manifest["sprites"]:
+        for item in rendered.manifest["backgrounds"] + rendered.manifest["sprites"] + rendered.manifest["cgs"]:
             _check_target(config, game / item["file"])
         result.placeholders = make_placeholders(rendered.manifest, game)
     from .renpy_preflight import check_project

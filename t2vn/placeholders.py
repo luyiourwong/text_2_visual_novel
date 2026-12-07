@@ -221,6 +221,33 @@ def _relative_png(raw: Any) -> str:
     return "/".join(parts)
 
 
+CG_FILL = (48, 48, 52)
+CG_FRAME = (120, 120, 128)
+
+
+def render_cg(asset_id: str) -> Image.Image:
+    """1920×1080 深灰底、細框、中央寫 ``asset_id`` 與 ``CG``（docs/38 §4.3）。"""
+    width, height = BG_SIZE
+    image = Image.new("RGB", BG_SIZE, CG_FILL)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([24, 24, width - 25, height - 25], outline=CG_FRAME, width=4)
+    center = (width // 2, height // 2)
+    _draw_text(draw, "CG", (center[0], center[1] - 80), 72, TEXT_FILL_BG, centered=True)
+    _draw_text(draw, asset_id, (center[0], center[1] + 30), 48, TEXT_FILL_BG, centered=True)
+    return image
+
+
+def _validate_cg(item: Any) -> str:
+    """驗證一筆 CG 項目，回傳安全的相對路徑。"""
+    if not isinstance(item, dict):
+        raise ValueError("cgs 的項目必須是物件")
+    rel_path = _relative_png(item.get("file"))
+    asset_id = item.get("asset_id")
+    if not isinstance(asset_id, str) or not asset_id:
+        raise ValueError(f"CG 缺少 asset_id：{rel_path}")
+    return rel_path
+
+
 def _entry_list(export: dict[str, Any], key: str) -> list[Any]:
     """取 export 裡的清單欄位；沒有就當空清單。"""
     value = export.get(key)
@@ -292,6 +319,8 @@ def _write_png(dest: Path, kind: str, item: dict[str, Any]) -> None:
             str(item["time_of_day"]),
             str(item.get("label_ascii") or ""),
         )
+    elif kind == "cg":
+        image = render_cg(str(item["asset_id"]))
     else:
         image = render_sprite(
             str(item["char_id"]),
@@ -308,7 +337,7 @@ def make_placeholders(
 ) -> dict[str, list[str]]:
     """依 ``vn_export.json`` 的內容，在 ``game_dir`` 底下補齊缺的背景與立繪 PNG。
 
-    只處理 ``export["backgrounds"]`` 與 ``export["sprites"]``；``file`` 是相對
+    只處理 ``export["backgrounds"]``、``export["sprites"]`` 與 ``export["cgs"]``（沒有就略過）；``file`` 是相對
     ``game_dir`` 的 ``/`` 路徑（絕對路徑、含 ``..`` 或反斜線、副檔名不是 ``.png``
     一律 ``ValueError``，而且什麼都不寫）。已存在的檔不動，列在 ``skipped``；
     ``overwrite=True`` 時只重畫紀錄檔裡登記為佔位的檔案。新建的列在 ``created``
@@ -335,6 +364,12 @@ def make_placeholders(
             continue
         seen.add(rel_path)
         planned.append(("sprite", rel_path, item))
+    for item in _entry_list(export, "cgs"):
+        rel_path = _validate_cg(item)
+        if rel_path in seen:
+            continue
+        seen.add(rel_path)
+        planned.append(("cg", rel_path, item))
 
     game_path = Path(game_dir)
     record_path = _dest_path(game_path, RECORD_FILE)
