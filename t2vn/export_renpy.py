@@ -107,16 +107,36 @@ GALLERY_COLS = 3
 THUMB = (384, 216)
 
 
-def render_gallery(cgs: list[dict[str, Any]]) -> str:
-    """CG 畫廊（docs/38 §9）：``cgs`` 是依劇本順序的 ``{"asset_id", "label"}``。看過才解鎖（``renpy.seen_image``）。"""
+def gallery_groups(cgs: list[dict[str, Any]], names: dict[str, str] | None = None) -> list[tuple[str, list[str]]]:
+    """畫廊的格（docs/38 §10 V6）：依 ``group``（本體 id）分組，組的順序＝組內第一次出現；格內本體在前、差分依劇本順序。
+
+    格名用本體的顯示名稱（``names``；沒有就用該張自己的 label）。
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for cg in cgs:
+        groups.setdefault(str(cg.get("group") or cg["asset_id"]), []).append(cg)
+    out = []
+    for base, members in groups.items():
+        members = sorted(members, key=lambda c: c["asset_id"] != base)   # 穩定排序：本體移到最前
+        label = (names or {}).get(base) or members[0]["label"]
+        out.append((str(label), [c["asset_id"] for c in members]))
+    return out
+
+
+def render_gallery(cgs: list[dict[str, Any]], names: dict[str, str] | None = None) -> str:
+    """CG 畫廊（docs/38 §9、§10）：``cgs`` 是依劇本順序的 ``{"asset_id", "label", "group"}``。看過才解鎖（``renpy.seen_image``）。"""
     width, height = THUMB
-    pad = (-len(cgs)) % GALLERY_COLS
-    rows = (len(cgs) + pad) // GALLERY_COLS
+    groups = gallery_groups(cgs, names)
+    pad = (-len(groups)) % GALLERY_COLS
+    rows = (len(groups) + pad) // GALLERY_COLS
     lines = [
         "# 由 t2vn.export_renpy 產生；請勿手改（重新匯出會覆蓋）。CG 畫廊，規格見 docs/38 §9。",
         "",
         "define vn_gallery_cgs = [",
         *(f'    ("{c["asset_id"]}", "{escape_text(str(c["label"]))}"),' for c in cgs),
+        "]",
+        "define vn_gallery_groups = [",
+        *(f'    ("{escape_text(label)}", [{", ".join(chr(34) + i + chr(34) for i in ids)}]),' for label, ids in groups),
         "]",
         "",
         "init python:",
@@ -143,16 +163,25 @@ def render_gallery(cgs: list[dict[str, Any]]) -> str:
         '    use game_menu("CG 鑑賞", scroll="viewport"):',
         f"        grid {GALLERY_COLS} {rows}:",
         "            spacing 24",
-        "            for vn_cg, vn_name in vn_gallery_cgs:",
+        "            for vn_name, vn_ids in vn_gallery_groups:",
+        "                $ vn_seen = [c for c in vn_ids if renpy.seen_image(c)]",
         "                vbox:",
         "                    spacing 6",
-        "                    if renpy.seen_image(vn_cg):",
+        "                    if vn_seen:",
         "                        button:",
         "                            padding (0, 0)",
         "                            background None",
         '                            hover_background Solid("#ffffff40")',
-        f'                            add Transform(vn_cg, fit="contain", xysize=({width}, {height}))',
-        '                            action Show("vn_cg_view", cg=vn_cg)',
+        '                            action Show("vn_cg_view", cgs=vn_seen)',
+        "                            fixed:",
+        f"                                xysize ({width}, {height})",
+        f'                                add Transform(vn_seen[0], fit="contain", xysize=({width}, {height}))',
+        "                                if len(vn_ids) > 1:",
+        "                                    frame:",
+        "                                        align (1.0, 1.0)",
+        '                                        background Solid("#000000a0")',
+        "                                        padding (8, 2)",
+        '                                        text ("%d/%d" % (len(vn_seen), len(vn_ids))) size 20 color "#ffffff"',
         "                        text vn_name size 22 xalign 0.5",
         "                    else:",
         "                        frame:",
@@ -162,16 +191,24 @@ def render_gallery(cgs: list[dict[str, Any]]) -> str:
         '                        text "？？？" size 22 xalign 0.5 color "#888888"',
         *(["            null"] * pad),
         "",
-        "screen vn_cg_view(cg):",
+        "# cgs：這一格已解鎖的圖；點一下換下一張，最後一張再點才關閉（docs/38 §10 V7）",
+        "screen vn_cg_view(cgs):",
         "    modal True",
         "    zorder 200",
+        "    default vn_i = 0",
         '    add Solid("#000000")',
-        '    add Transform(cg, fit="contain", xysize=(config.screen_width, config.screen_height)) align (0.5, 0.5)',
+        '    add Transform(cgs[vn_i], fit="contain", xysize=(config.screen_width, config.screen_height)) align (0.5, 0.5)',
+        "    if len(cgs) > 1:",
+        "        frame:",
+        "            align (0.98, 0.03)",
+        '            background Solid("#000000a0")',
+        "            padding (12, 4)",
+        '            text ("%d/%d" % (vn_i + 1, len(cgs))) size 24 color "#ffffff"',
         "    button:",
         "        xfill True",
         "        yfill True",
         "        background None",
-        '        action Hide("vn_cg_view")',
+        '        action If(vn_i + 1 < len(cgs), SetScreenVariable("vn_i", vn_i + 1), Hide("vn_cg_view"))',
         '    key "game_menu" action Hide("vn_cg_view")',
         "",
     ]
@@ -233,10 +270,12 @@ def render_export(
     captions: bool = True,
     voice_file: Callable[[str], str | None] | None = None,
     cg_names: dict[str, str] | None = None,
+    cg_groups: dict[str, str] | None = None,
 ) -> Rendered:
     """產生所有 .rpy 檔的內容與 ``vn_export.json``。
 
-    ``cg_names``：CG id → 顯示名稱（``art/cg.json``；沒有就用 id），只用在 ``vn_export.json``。
+    ``cg_names``：CG id → 顯示名稱（``art/cg.json``；沒有就用 id），用在 ``vn_export.json`` 與畫廊。
+    ``cg_groups``：差分 id → 本體 id（docs/38 §10）；不在表裡的 CG 自成一組。
     ``exists(rel)``：相對 game/ 的檔案是否存在（背景、立繪、CG 用）；
     ``audio_file(kind, asset_id)``：回傳相對 game/ 的音檔路徑（kind 為 bgm／ambience），沒有檔回傳 None；
     ``voice_file(line_id)``：回傳該句的語音路徑（相對 game/），沒有配音回傳 None。
@@ -266,7 +305,8 @@ def render_export(
 
     def use_cg(cg_id: str) -> None:
         cgs_used.setdefault(cg_id, {"asset_id": cg_id, "file": f"images/cg/{cg_id}.png",
-                                    "label": str((cg_names or {}).get(cg_id) or cg_id)})
+                                    "label": str((cg_names or {}).get(cg_id) or cg_id),
+                                    "group": (cg_groups or {}).get(cg_id, cg_id)})
 
     playing: dict[str, str | None] = {"bgm": None, "ambience": None}
     labels_seen: set[str] = set()
@@ -525,7 +565,7 @@ def render_export(
     out.files["vn_end.rpy"] = 'label vn_end:\n    scene black\n    with fade\n    centered "{size=+10}完{/size}"\n    return\n'
     out.files["script.rpy"] = f"# 由 t2vn.export_renpy 產生；{escape_text(title)}\nlabel start:\n    jump {chapters[0].chapter_id}\n"
     if cgs_used:
-        out.files[GALLERY_FILE] = render_gallery(list(cgs_used.values()))
+        out.files[GALLERY_FILE] = render_gallery(list(cgs_used.values()), cg_names)
 
     audio_items = []
     for kind, aid in audio_ids:
@@ -536,7 +576,8 @@ def render_export(
         "backgrounds": [{**bg, "present": exists(bg["file"])} for bg in backgrounds.values()],
         "sprites": sprite_items, "audio": audio_items, "voices": out_voices,
         "cgs": [{**cg, "present": exists(cg["file"])} for cg in cgs_used.values()],
-        "gallery": {"file": GALLERY_FILE, "count": len(cgs_used)} if cgs_used else None,
+        "gallery": {"file": GALLERY_FILE, "count": len(cgs_used), "groups": len(gallery_groups(list(cgs_used.values())))}
+        if cgs_used else None,
         "font": {"file": font_file, "present": exists(font_file)} if font_file else None,
     }
     return out
@@ -630,10 +671,12 @@ def export_book(
     title = str((book_doc.get("display_name") or {}).get(book.lang) or next(iter((book_doc.get("display_name") or {"": book_id}).values())))
     style_path = work / "prototype" / "style.json"
     style = _read_json(style_path) if style_path.is_file() else None
-    try:   # CG 的顯示名稱只進 vn_export.json；cg.json 壞掉不擋匯出（出圖那邊會報）
-        cg_names = {cid: cg_defs.display_name(cid, entry, book.lang) for cid, entry in cg_defs.definitions(work).items()}
+    try:   # CG 的顯示名稱與差分分組（vn_export.json、畫廊）；cg.json 壞掉不擋匯出（出圖那邊會報）
+        cg_resolved = cg_defs.definitions(work)
+        cg_names = {cid: cg_defs.display_name(cid, entry, book.lang) for cid, entry in cg_resolved.items()}
+        cg_groups = {cid: cg_defs.base_of(cid, cg_resolved) for cid in cg_resolved}
     except cg_defs.CgError:
-        cg_names = {}
+        cg_names, cg_groups = {}, {}
 
     chapters: list[ChapterInput] = []
     for number in sorted(set(chapter_numbers)):
@@ -742,7 +785,7 @@ def export_book(
     rendered = render_export(
         book_id=book_id, title=title, lang=lang, chapters=chapters, cast_doc=cast_doc, style=style,
         exists=lambda rel: (game / rel).is_file(), audio_file=audio_file, font_file=font_rel, captions=captions,
-        voice_file=(lambda line_id: voice_lookup.get(line_id)) if voice else None, cg_names=cg_names)
+        voice_file=(lambda line_id: voice_lookup.get(line_id)) if voice else None, cg_names=cg_names, cg_groups=cg_groups)
 
     # 每個 scene 都會 emit「scene <bg>」，而 vn_images.rpy 的 image 一律指向 images/bg/<id>.png；
     # 缺檔不會在匯出時出錯，只會在 Ren'Py 跑到那一景時說找不到 image（成品已經壞了）。CG 同理（docs/38 C9）。

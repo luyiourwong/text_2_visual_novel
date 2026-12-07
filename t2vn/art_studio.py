@@ -331,7 +331,8 @@ CG_TEXT_FIELDS = ("tags", "desc_en", "notes")
 def cg_overview(work: Path, book_id: str, lang: str = "zh-TW") -> dict[str, Any]:
     """素材頁「CG 設定」：定義（含提示詞預覽）、被劇本引用但沒有定義的 id、可選的角色與地點。
 
-    ``cgs`` 每項 ``{cg_id, defined, entry, name, used_in, asset}``；``asset`` 是 manifest 裡同 id 的狀態（沒有＝None）。
+    ``cgs`` 每項 ``{cg_id, defined, entry, resolved, variant_of, name, used_in, asset}``；``asset`` 是 manifest 裡同 id 的狀態
+    （沒有＝None）；``resolved`` 是差分套用繼承後的設定（docs/38 §10），提示詞也用它。差分排在本體後面。
     """
     doc = cg_defs.load_cg(work, book_id)
     defs = doc.get("cgs") or {}
@@ -340,14 +341,21 @@ def cg_overview(work: Path, book_id: str, lang: str = "zh-TW") -> dict[str, Any]
     assets = {a["asset_id"]: a for a in manifest.get("assets", []) if a.get("kind") == "cg"}
     art = art_gen.load_art(work)
     rows = []
-    for cg_id in list(defs) + [i for i in refs if i not in defs]:
+    ordered: list[str] = []
+    for cg_id in defs:
+        if cg_defs.base_of(cg_id, defs) == cg_id:
+            ordered += [cg_id] + cg_defs.variants_of(cg_id, defs)
+    ordered += [c for c in defs if c not in ordered]
+    for cg_id in ordered + [i for i in refs if i not in defs]:
         entry = defs.get(cg_id)
-        row = {"cg_id": cg_id, "defined": entry is not None, "entry": entry, "name": cg_defs.display_name(cg_id, entry, lang),
+        resolved = cg_defs.resolve(cg_id, defs)
+        row = {"cg_id": cg_id, "defined": entry is not None, "entry": entry, "resolved": resolved,
+               "variant_of": (entry or {}).get("variant_of"), "name": cg_defs.display_name(cg_id, resolved, lang),
                "used_in": refs.get(cg_id, []), "asset": None}
         if cg_id in assets:
             row["asset"] = {"status": assets[cg_id].get("status"), "file": assets[cg_id].get("file")}
-        if entry is not None:
-            row["prompt"] = _cg_prompt_or_error(cg_id, entry, art)
+        if resolved is not None:
+            row["prompt"] = _cg_prompt_or_error(cg_id, resolved, art)
         rows.append(row)
     cast = _read_json(work / "cast.json", {})
     characters = [{"id": cid, "name": (c.get("names") or {}).get(lang) or cid}
@@ -368,21 +376,33 @@ def _cg_entry(data: dict[str, Any], lang: str, previous: dict[str, Any] | None) 
     """把介面送來的欄位整理成 ``cg.json`` 的一筆（空字串的選填欄位不寫）；``origin``／``chapter_id`` 沿用舊值。"""
     if not isinstance(data, dict):
         raise ArtStudioError("CG 設定必須是物件")
+    variant_of = str(data.get("variant_of") or "").strip()
     name = str(data.get("name") or "").strip()
-    if not name:
+    if not name and not variant_of:
         raise ArtStudioError("CG 要有顯示名稱")
     chars = data.get("chars") or []
     if not isinstance(chars, list) or not all(isinstance(c, str) for c in chars):
         raise ArtStudioError("chars 必須是角色 id 清單")
-    entry: dict[str, Any] = {"names": {**((previous or {}).get("names") or {}), lang: name},
-                             "chars": list(dict.fromkeys(c.strip() for c in chars if c.strip()))}
+    names = dict((previous or {}).get("names") or {})
+    if name:
+        names[lang] = name
+    else:
+        names.pop(lang, None)   # 差分留空＝沿用本體名稱（docs/38 §10 V3）
+    entry: dict[str, Any] = {}
+    if variant_of:
+        entry["variant_of"] = variant_of
+    if names:
+        entry["names"] = names
+    chars = list(dict.fromkeys(c.strip() for c in chars if c.strip()))
+    if chars or not variant_of:
+        entry["chars"] = chars
     for key in ("location_id", "time_of_day"):
         value = str(data.get(key) or "").strip()
         if value:
             entry[key] = value
     for key in CG_TEXT_FIELDS:
         value = str(data.get(key) or "").strip()
-        if value or key == "desc_en":
+        if value or (key == "desc_en" and not variant_of):
             entry[key] = value
     for key in ("origin", "chapter_id"):
         if previous and previous.get(key):
@@ -407,11 +427,15 @@ def save_cg_entry(config: Any, work: Path, book_id: str, cg_id: str, data: dict[
         if used:
             raise ArtStudioError(f"{old} 還被 {'、'.join(used)} 引用；先在校對頁把這些行改成新 id 再改名")
         previous = cgs.pop(old)
+        for variant in cg_defs.variants_of(old, cgs):   # 本體改 id：差分跟著改（docs/38 §10 V5）
+            cgs[variant]["variant_of"] = cg_id
     else:
         previous = cgs.get(cg_id)
     entry = _cg_entry(data, lang, previous)
-    if not entry["desc_en"]:
+    if not entry.get("variant_of") and not entry["desc_en"]:
         raise ArtStudioError("CG 要有英文畫面描述（desc_en）：寫動作、構圖、情緒，不必寫外觀")
+    if entry.get("variant_of") and cg_defs.variants_of(cg_id, cgs):
+        raise ArtStudioError(f"{cg_id} 底下還有差分（{'、'.join(cg_defs.variants_of(cg_id, cgs))}），不能再當別張的差分")
     cgs[cg_id] = entry
     cg_defs.save_cg(config, work, doc)
     return cgs[cg_id]
@@ -422,6 +446,9 @@ def delete_cg_entry(config: Any, work: Path, book_id: str, cg_id: str) -> list[s
     doc = cg_defs.load_cg(work, book_id)
     if cg_id not in (doc.get("cgs") or {}):
         raise ArtStudioError(f"找不到 CG：{cg_id}")
+    variants = cg_defs.variants_of(cg_id, doc["cgs"])
+    if variants:
+        raise ArtStudioError(f"{cg_id} 還有差分：{'、'.join(variants)}；先刪除差分或改掛到別張再刪本體")
     del doc["cgs"][cg_id]
     cg_defs.save_cg(config, work, doc)
     return cg_defs.cg_refs(art_gen.load_scene_docs(work)).get(cg_id, [])
@@ -433,4 +460,16 @@ def preview_cg(work: Path, cg_id: str, data: dict[str, Any], lang: str = "zh-TW"
         entry = _cg_entry(data, lang, None)
     except ArtStudioError as exc:
         return {"error": str(exc)}
-    return _cg_prompt_or_error(cg_id or "cg_preview", entry, art_gen.load_art(work))
+    cg_id = cg_id or "cg_preview"
+    if entry.get("variant_of"):
+        try:
+            defs = dict(cg_defs.load_cg(work).get("cgs") or {})
+        except cg_defs.CgError as exc:
+            return {"error": str(exc)}
+        problems = cg_defs.variant_problems({**defs, cg_id: entry})
+        if problems:
+            return {"error": problems[0]}
+        entry = cg_defs.resolve(cg_id, {**defs, cg_id: entry}) or entry
+        if not entry.get("desc_en"):
+            return {"error": "本體和差分都沒有英文畫面描述（desc_en）"}
+    return _cg_prompt_or_error(cg_id, entry, art_gen.load_art(work))

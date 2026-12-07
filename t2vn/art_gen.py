@@ -201,7 +201,7 @@ def refresh_manifest(config: Any, work: Path, book_id: str, lang: str = "zh-TW")
     if not docs and not has_chars and not card_exprs:
         raise ArtGenError("no scenes/ or gold/ chapter files found")
     style = _read_json(work / "prototype" / "style.json", None)
-    needs = collect_needs(docs, cast, style, lang, cg_doc=cg_defs.load_cg(work, book_id)) if docs else []
+    needs = collect_needs(docs, cast, style, lang, cg_doc={"cgs": cg_defs.definitions(work)})  # 差分已套用繼承（docs/38 §10） if docs else []
     needs += character_assets.character_needs(cast, lang, {n["asset_id"] for n in needs}, card_exprs)
     needs += asset_manifest.title_needs(lang, {n["asset_id"] for n in needs})
     manifest = build_manifest(book_id, needs, load_manifest(work))

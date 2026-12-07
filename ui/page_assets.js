@@ -452,7 +452,13 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
       const e = row.entry || {};
       let cgId = row.cg_id;
       const idInput = h("input", { value: cgId, style: "width:260px", placeholder: "cg_ch001_xxx", title: "英文 id；改名只限還沒被劇本引用的 CG" });
-      const name = h("input", { value: row.defined ? row.name : "", placeholder: "顯示名稱（例：浪打上甲板）", style: "width:100%" });
+      const name = h("input", { value: row.defined && e.names ? row.name : "", placeholder: "顯示名稱（例：浪打上甲板）", style: "width:100%" });
+      // 差分（docs/38 §10）：只能掛在沒有 variant_of 的其他 CG 下面；選了之後沒填的欄位沿用本體
+      const bases = data.cgs.filter((r) => r.defined && !r.variant_of && r.cg_id !== row.cg_id);
+      const baseRow = (id) => data.cgs.find((r) => r.cg_id === id);
+      const variant = select([["", "不是差分（獨立的一張）"], ...bases.map((r) => [r.cg_id, `${r.name}（${r.cg_id}）`])],
+        row.variant_of || "", () => { hints(); later(); });
+      const inheritNote = h("div", { class: "small muted", style: "margin-top:4px" });
       const chosen = new Set(e.chars || []);
       const chars = h("div", { class: "row", style: "gap:10px;flex-wrap:wrap" }, data.characters.length
         ? data.characters.map((c) => h("label", { class: "small" }, h("input", { type: "checkbox", checked: chosen.has(c.id),
@@ -464,9 +470,22 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
       if (window.attachTagComplete) window.attachTagComplete(tags, {});
       const desc = h("textarea", { rows: 2, placeholder: "英文畫面描述：動作、構圖、情緒（外觀交給角色標籤）" }, e.desc_en || "");
       const notes = h("input", { value: e.notes || "", placeholder: "備註（給自己看）", style: "width:100%" });
+      const PLACEHOLDERS = { name: name.placeholder, tags: tags.placeholder, desc: desc.placeholder, loc: loc.placeholder };
+      function hints() {
+        const b = variant.value ? baseRow(variant.value) : null;
+        const r = b ? (b.resolved || b.entry || {}) : null;
+        const cut = (t) => (t && t.length > 60 ? t.slice(0, 60) + "…" : t || "（空）");
+        name.placeholder = r ? `留空＝${b.name}（差分）` : PLACEHOLDERS.name;
+        tags.placeholder = r ? `留空＝沿用本體：${cut(r.tags)}` : PLACEHOLDERS.tags;
+        desc.placeholder = r ? `留空＝沿用本體：${cut(r.desc_en)}` : PLACEHOLDERS.desc;
+        loc.placeholder = r ? `留空＝沿用本體：${r.location_id || "（無）"}` : PLACEHOLDERS.loc;
+        const who = r ? (r.chars || []).map((c) => (data.characters.find((x) => x.id === c) || { name: c }).name).join("、") || "（無人物）" : "";
+        inheritNote.textContent = r ? `差分：沒勾角色＝沿用本體（${who}）；時段不指定＝沿用本體（${r.time_of_day ? TIME_NAMES[r.time_of_day] || r.time_of_day : "無"}）` : "";
+      }
+      hints();
       const preview = h("div", { class: "small", style: "white-space:pre-wrap;font-family:var(--mono);margin-top:6px" });
       const values = () => ({ name: name.value, chars: [...chosen], location_id: loc.value.trim(), time_of_day: time.value,
-                              tags: tags.value, desc_en: desc.value, notes: notes.value });
+                              tags: tags.value, desc_en: desc.value, notes: notes.value, variant_of: variant.value });
       let timer = null;
       function later() { clearTimeout(timer); timer = setTimeout(paint, 400); }
       async function paint() {
@@ -497,14 +516,16 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
         : badge(row.used_in.length ? "還沒掃進素材清單" : "沒有被引用", "warn");
       const head = h("div", { class: "row" },
         isNew ? h("strong", {}, "新增 CG") : h("strong", {}, row.defined ? row.name : row.cg_id),
+        row.variant_of ? badge(`差分 · ${(baseRow(row.variant_of) || { name: row.variant_of }).name}`, "") : "",
         !isNew && !row.defined ? badge("劇本有用到，但還沒定義", "bad") : "", isNew ? "" : status,
         h("span", { class: "muted small" }, row.used_in.length ? `用在：${row.used_in.join("、")}` : ""), h("span", { class: "grow" }),
         row.asset && row.asset.status === "processed" ? h("img", { src: imgUrl(row.asset.file) + `&t=${Date.now()}`, style: "height:54px;border-radius:4px" }) : "");
       const grid = (label, el) => h("div", { style: "margin-bottom:8px" }, h("div", { class: "small" }, h("strong", {}, label)), el);
-      const card = h("div", { class: "card" }, head,
+      const card = h("div", { class: "card", style: row.variant_of ? "margin-left:28px;border-left:3px solid var(--accent, #c80)" : "" }, head,
         h("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:0 16px;margin-top:8px" },
           grid("id", idInput), grid("顯示名稱", name),
-          h("div", { style: "grid-column:1/-1" }, grid("畫面上的角色", chars)),
+          h("div", { style: "grid-column:1/-1" }, grid("差分本體（畫廊裡和本體放同一格）", variant)),
+          h("div", { style: "grid-column:1/-1" }, grid("畫面上的角色", h("div", {}, chars, inheritNote))),
           grid("地點", loc), grid("時段", time),
           h("div", { style: "grid-column:1/-1" }, grid("標籤（tags）", tags)),
           h("div", { style: "grid-column:1/-1" }, grid("畫面描述（desc_en）", desc)),
@@ -525,7 +546,7 @@ FE.PAGES["book/:id/assets"] = async (ctx) => {
       h("datalist", { id: "cg_locs" }, data.locations.map((v) => h("option", { value: v }))),
       ...missing.map((r) => cgCard(r, false)),
       ...defined.map((r) => cgCard(r, false)),
-      cgCard({ cg_id: "", defined: false, entry: null, name: "", used_in: [], asset: null }, true));
+      cgCard({ cg_id: "", defined: false, entry: null, name: "", used_in: [], asset: null, variant_of: null }, true));
     return wrap;
   }
 

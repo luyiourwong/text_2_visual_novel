@@ -36,7 +36,65 @@ def validate_doc(doc: Any) -> list[str]:
     """schema 檢查（``schema/cg.schema.json``），回傳問題清單（``路徑: 訊息``）。"""
     from .schema_check import validate_data
 
-    return [f"{issue.path or '/'}: {issue.message}" for issue in validate_data(doc, "cg")]
+    problems = [f"{issue.path or '/'}: {issue.message}" for issue in validate_data(doc, "cg")]
+    return problems or variant_problems(doc.get("cgs") or {})
+
+
+def variant_problems(cgs: dict[str, Any]) -> list[str]:
+    """差分只有一層（docs/38 §10 V2）：``variant_of`` 要指向存在、不是自己、本身也不是差分的 CG。"""
+    problems = []
+    for cg_id, entry in cgs.items():
+        base = entry.get("variant_of") if isinstance(entry, dict) else None
+        if base is None:
+            continue
+        if base == cg_id:
+            problems.append(f"{cg_id}: 不能是自己的差分")
+        elif base not in cgs:
+            problems.append(f"{cg_id}: 差分本體 {base} 沒有定義")
+        elif (cgs[base] or {}).get("variant_of"):
+            problems.append(f"{cg_id}: {base} 本身是差分；差分只能掛在本體下面（只有一層）")
+    return problems
+
+
+INHERITED = ("chars", "location_id", "time_of_day", "tags", "desc_en")
+VARIANT_SUFFIX = "（差分）"
+
+
+def resolve(cg_id: str, cgs: dict[str, Any]) -> dict[str, Any] | None:
+    """繼承後的設定（docs/38 §10 V3）。本體原樣回傳（複本）；沒有定義 → None。
+
+    差分沒填的 ``chars``／``location_id``／``time_of_day``／``tags``／``desc_en`` 用本體的；``chars`` 是空陣列也算沒填；
+    沒有 ``names`` 時用「本體名稱（差分）」。``origin``／``chapter_id``／``notes`` 不繼承；``variant_of`` 保留。
+    """
+    entry = cgs.get(cg_id)
+    if not isinstance(entry, dict):
+        return None
+    base_id = entry.get("variant_of")
+    base = cgs.get(base_id) if base_id else None
+    if not isinstance(base, dict):
+        return dict(entry)
+    out = dict(entry)
+    for key in INHERITED:
+        mine = entry.get(key)
+        if mine is None or mine == "" or mine == []:
+            if key in base:
+                out[key] = base[key]
+            else:
+                out.pop(key, None)
+    if not entry.get("names") and base.get("names"):
+        out["names"] = {lang: f"{name}{VARIANT_SUFFIX}" for lang, name in base["names"].items()}
+    return out
+
+
+def base_of(cg_id: str, cgs: dict[str, Any]) -> str:
+    """分組用：差分回傳本體 id，其餘回傳自己。"""
+    entry = cgs.get(cg_id)
+    base = entry.get("variant_of") if isinstance(entry, dict) else None
+    return base if isinstance(base, str) and base in cgs else cg_id
+
+
+def variants_of(cg_id: str, cgs: dict[str, Any]) -> list[str]:
+    return [c for c, e in cgs.items() if isinstance(e, dict) and e.get("variant_of") == cg_id]
 
 
 def load_cg(work: Path, book_id: str | None = None) -> dict[str, Any]:
@@ -55,8 +113,9 @@ def load_cg(work: Path, book_id: str | None = None) -> dict[str, Any]:
 
 
 def definitions(work: Path) -> dict[str, dict[str, Any]]:
-    """只要 ``cgs`` 表（給出圖、清單用）。"""
-    return dict(load_cg(work).get("cgs") or {})
+    """``cgs`` 表，差分已套用繼承（:func:`resolve`；給出圖、清單、匯出用）。"""
+    cgs = dict(load_cg(work).get("cgs") or {})
+    return {cg_id: resolve(cg_id, cgs) or {} for cg_id in cgs}
 
 
 def save_cg(config: Any, work: Path, doc: dict[str, Any]) -> dict[str, Any]:

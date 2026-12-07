@@ -123,9 +123,13 @@ def build_testsuite(labels: list[str], max_shots: int = 10, gallery: bool = Fals
             '        assert eval (renpy.get_screen("vn_gallery") is not None)',
             "        assert eval (len(vn_gallery_unlocked()) == len(vn_gallery_cgs))",
             f'        screenshot "{SHOT_DIR}/gallery.png"',
-            '        run Show("vn_cg_view", cg=vn_gallery_cgs[0][0])',
+            # 第一個有差分的格（沒有就第一格）：點一下應換下一張，最後一張再點才關閉（docs/38 §10 V7）
+            '        run Show("vn_cg_view", cgs=next((ids for _n, ids in vn_gallery_groups if len(ids) > 1), vn_gallery_groups[0][1]))',
             "        pause 1.0",
             f'        screenshot "{SHOT_DIR}/gallery_view.png"',
+            "        click",
+            "        pause 1.0",
+            f'        screenshot "{SHOT_DIR}/gallery_view_next.png"',
             '        run Hide("vn_cg_view")',
             "",
         ]

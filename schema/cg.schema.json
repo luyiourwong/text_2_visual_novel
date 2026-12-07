@@ -32,9 +32,13 @@
     "time_of_day": { "enum": ["dawn", "morning", "day", "dusk", "night"] },
     "cg": {
       "type": "object",
-      "required": ["names", "chars", "desc_en"],
+      "description": "With variant_of (docs/38 §10) the entry is a variant: missing fields are inherited from the base CG, so names/chars/desc_en become optional.",
+      "if": { "required": ["variant_of"] },
+      "then": { "required": ["variant_of"] },
+      "else": { "required": ["names", "chars", "desc_en"] },
       "additionalProperties": false,
       "properties": {
+        "variant_of": { "$ref": "#/$defs/cg_id" },
         "names": { "$ref": "#/$defs/i18n" },
         "chars": { "$ref": "#/$defs/chars" },
         "location_id": { "$ref": "#/$defs/id" },

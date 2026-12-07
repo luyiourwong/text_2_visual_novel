@@ -54,7 +54,7 @@ def test_enter_switch_and_leave_cg():
         "    jump vn_end\n")
     assert [c["asset_id"] for c in out.manifest["cgs"]] == ["cg_wave", "cg_hug"]
     assert out.manifest["cgs"][0] == {"asset_id": "cg_wave", "file": "images/cg/cg_wave.png", "label": "cg_wave",
-                                      "present": False}
+                                      "group": "cg_wave", "present": False}
     assert 'image cg_wave = "images/cg/cg_wave.png"' in out.files["vn_images.rpy"]
 
 
@@ -145,7 +145,7 @@ def test_real_cg_is_copied_and_named_from_cg_json(tmp_path):
     assert (game / "images" / "cg" / "cg_ch001_wave.png").is_file() and "images/cg/cg_ch001_wave.png" in result.files
     manifest = json.loads((game / "vn_export.json").read_text(encoding="utf-8"))
     assert manifest["cgs"] == [{"asset_id": "cg_ch001_wave", "file": "images/cg/cg_ch001_wave.png", "label": "浪打上甲板",
-                                "present": True}]
+                                "group": "cg_ch001_wave", "present": True}]
     assert "    scene cg_ch001_wave\n    with dissolve\n" in (game / "vn_ch001.rpy").read_text(encoding="utf-8")
 
 
@@ -167,12 +167,12 @@ def test_gallery_lists_cgs_in_story_order_with_names_and_padding():
     _text, out = body([n("a", "cg_wave"), n("b", "cg_hug"), n("c", "cg_wave"), n("d")],
                       cg_names={"cg_wave": "浪[打]{甲板}", "cg_hug": '擁"抱'})
     gallery = out.files["vn_gallery.rpy"]
-    assert out.manifest["gallery"] == {"file": "vn_gallery.rpy", "count": 2}
+    assert out.manifest["gallery"] == {"file": "vn_gallery.rpy", "count": 2, "groups": 2}
     assert '    ("cg_wave", "浪[[打]{{甲板}"),\n    ("cg_hug", "擁\\"抱"),\n]' in gallery
     assert "        grid 3 1:\n" in gallery and gallery.count("            null\n") == 1  # 2 張補 1 格
     assert 'config.always_shown_screens.append("vn_gallery_entry")' in gallery
-    assert "if renpy.seen_image(vn_cg):" in gallery and 'use game_menu("CG 鑑賞", scroll="viewport"):' in gallery
-    assert "screen vn_cg_view(cg):" in gallery and 'key "game_menu" action Hide("vn_cg_view")' in gallery
+    assert "$ vn_seen = [c for c in vn_ids if renpy.seen_image(c)]" in gallery and 'use game_menu("CG 鑑賞", scroll="viewport"):' in gallery
+    assert "screen vn_cg_view(cgs):" in gallery and 'key "game_menu" action Hide("vn_cg_view")' in gallery
 
 
 def test_gallery_full_rows_have_no_padding():
@@ -201,3 +201,50 @@ def test_export_removes_stale_gallery_when_cgs_are_gone(tmp_path):
     result = export_book(config, "bk", [1], renpy, placeholders=True)
     assert not (game / "vn_gallery.rpy").exists() and any("vn_gallery.rpy removed" in w for w in result.warnings)
     assert [i for i in check_project(renpy) if i["level"] == "error"] == []
+
+
+# ------------------------------------------------------------------ 差分（docs/38 §10）
+
+def test_variants_share_one_gallery_cell_base_first():
+    groups = {"cg_arm_shen": "cg_arm", "cg_arm_zhang": "cg_arm"}
+    names = {"cg_arm": "掰手腕", "cg_arm_shen": "掰手腕（差分）", "cg_arm_zhang": "老張"}
+    _text, out = body([n("a", "cg_arm_shen"), n("b", "cg_wave"), n("c", "cg_arm"), n("d", "cg_arm_zhang")],
+                      cg_names=names, cg_groups=groups)
+    gallery = out.files["vn_gallery.rpy"]
+    assert out.manifest["gallery"] == {"file": "vn_gallery.rpy", "count": 4, "groups": 2}
+    assert [c["group"] for c in out.manifest["cgs"]] == ["cg_arm", "cg_wave", "cg_arm", "cg_arm"]
+    assert ('define vn_gallery_groups = [\n'
+            '    ("掰手腕", ["cg_arm", "cg_arm_shen", "cg_arm_zhang"]),\n'
+            '    ("cg_wave", ["cg_wave"]),\n]') in gallery
+    flat = gallery.split("define vn_gallery_cgs = [\n", 1)[1].split("]\n", 1)[0]
+    assert flat.count("\n") == 4   # vn_gallery_cgs 仍是每張一列（計數與驗收用）
+    assert "        grid 3 1:\n" in gallery and gallery.count("            null\n") == 1
+    assert 'action Show("vn_cg_view", cgs=vn_seen)' in gallery and "SetScreenVariable(\"vn_i\", vn_i + 1)" in gallery
+
+
+def test_variant_group_named_after_unused_base():
+    _text, out = body([n("a", "cg_arm_shen")], cg_names={"cg_arm": "掰手腕", "cg_arm_shen": "掰手腕（差分）"},
+                      cg_groups={"cg_arm_shen": "cg_arm"})
+    assert '    ("掰手腕", ["cg_arm_shen"]),' in out.files["vn_gallery.rpy"]
+
+
+def test_export_book_groups_variants_from_cg_json(tmp_path):
+    config, work, renpy = make_env(tmp_path)
+    path = work / "scenes" / "ch001.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    lines = data["scenes"][0]["lines"]
+    lines[0]["cg"] = "cg_arm"
+    lines[1]["cg"] = "cg_arm_shen"
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    (work / "assets" / "bg").mkdir(parents=True)
+    (work / "assets" / "bg" / "bg_scrapyard_dawn.png").write_bytes(b"png")
+    cg_defs.save_cg(config, work, {"schema_version": "0.1", "book_id": "bk", "cgs": {
+        "cg_arm": {"names": {"zh-TW": "掰手腕"}, "chars": ["ellie"], "desc_en": "Arm wrestling."},
+        "cg_arm_shen": {"variant_of": "cg_arm", "chars": ["lao_zhang"]}}})
+    result = export_book(config, "bk", [1], renpy, placeholders=True)
+    assert [(c["asset_id"], c["label"], c["group"]) for c in result.manifest["cgs"]] == [
+        ("cg_arm", "掰手腕", "cg_arm"), ("cg_arm_shen", "掰手腕（差分）", "cg_arm")]
+    gallery = (renpy / "game" / "vn_gallery.rpy").read_text(encoding="utf-8")
+    assert '    ("掰手腕", ["cg_arm", "cg_arm_shen"]),' in gallery
+    assert [i for i in check_project(renpy) if i["level"] == "error"] == []
+
